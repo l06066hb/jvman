@@ -390,7 +390,7 @@ class WindowsManager(SystemManager):
                 0,
                 winreg.KEY_READ,
             )
-            value, _ = winreg.QueryValueEx(key, name)
+            value, _reg_type = winreg.QueryValueEx(key, name)
             winreg.CloseKey(key)
             return value
         except Exception as e:
@@ -415,7 +415,7 @@ class WindowsManager(SystemManager):
                 0,
                 winreg.KEY_READ,
             ) as key:
-                current_path, _ = winreg.QueryValueEx(key, "Path")
+                current_path, _reg_type = winreg.QueryValueEx(key, "Path")
 
             # 处理路径列表
             paths = current_path.split(";")

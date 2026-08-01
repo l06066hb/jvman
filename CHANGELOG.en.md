@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.13] - 2026-08-01
+
+### Added
+- Language selection dialog on first launch (中文/English)
+- Automatic system language detection (QLocale / locale / env vars, cross-platform)
+- Re-guide language selection when config file is corrupted
+
+### Changed
+- Default language is now auto-detected from system language instead of hardcoded Chinese
+- Synchronize i18n_manager before creating the main window to ensure all tabs render in the user's chosen language
+- Language detection prioritizes QLocale.system() to avoid deprecated locale.getdefaultlocale() (Python 3.11+)
+
+### Fixed
+- Fixed critical crash on Windows when clicking Settings tab (variable shadowing translation function)
+- Fixed crash on macOS/Linux when .profile does not exist
+- Fixed env preview error handler overwriting already-updated UI values
+- Fixed language fallback hardcoded to zh_CN, bypassing system language detection
+- Fixed config corruption not marking first launch, skipping language dialog
+- Fixed multiple variable shadowing translation function across codebase
+
 ## [1.0.12] - 2026-05-02
 
  ### Added

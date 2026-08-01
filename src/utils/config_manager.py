@@ -26,6 +26,7 @@ class ConfigManager:
             self.app_config = {}  # 程序配置
             self.user_config_file = self._get_user_config_file()
             self.app_config_file = self._get_app_config_file()
+            self.first_launch = False  # 是否为首次启动（用户配置文件原本不存在）
             self.load()
             self.initialized = True
 
@@ -91,9 +92,13 @@ class ConfigManager:
                 logger.debug(f"用户配置加载成功: {self.user_config_file}")
             else:
                 logger.warning(f"用户配置文件不存在: {self.user_config_file}")
+                # 标记为首次启动，供调用方决定是否弹出语言选择等引导
+                self.first_launch = True
                 self._create_default_user_config()
         except Exception as e:
             logger.error(f"加载用户配置失败: {str(e)}")
+            # 配置文件损坏视为准首次启动，引导用户重新选择语言等设置
+            self.first_launch = True
             self._create_default_user_config()
 
     def save(self):
@@ -463,7 +468,7 @@ Categories=Development;
                     winreg.KEY_READ,
                 )
                 try:
-                    value, _ = winreg.QueryValueEx(key, "JVMan")
+                    value, _reg_type = winreg.QueryValueEx(key, "JVMan")
                     return True
                 except WindowsError:
                     return False

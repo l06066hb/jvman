@@ -1,6 +1,6 @@
 # JDK Version Manager
 
-[![Version](https://img.shields.io/badge/version-1.0.12-blue)](https://github.com/l06066hb/jvman/releases)
+[![Version](https://img.shields.io/badge/version-1.0.13-blue)](https://github.com/l06066hb/jvman/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20|%20macOS%20|%20Linux-lightgrey.svg)](https://github.com/l06066hb/jvman)
 [![Python](https://img.shields.io/badge/python-3.8+-green.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -187,13 +187,13 @@ python scripts/build.py --platform windows --type all
 
 ## Latest Version
 
-v1.0.12 Major Updates:
-- ✨ [Added] Added macOS Apple Silicon (M-series) native build (macOS-14 runner)
-- ✨ [Added] Added Linux ARM64 build (ubuntu-24.04-arm runner)
-- ✨ [Added] Intel/ARM version
-- ✨ [Added] Arch installation/portable bag
-- 🔄 [Changed] Python version upgraded from 3.8 to 3.11 (3.8 does not support Apple Silicon native)
-- 🔄 [Changed] The Architecture field of the installation package has been changed from hard coded AMD64 to dynamically generated based on the build architecture
+v1.0.13 Major Updates:
+- ✨ [Added] Language selection dialog on first launch (中文/English)
+- ✨ [Added] Automatic system language detection (cross-platform, based on QLocale / locale / env vars)
+- 🔄 [Changed] Default language is no longer hardcoded to Chinese; now auto-detected from system language
+- � [Fixed] Critical crash on Windows when clicking the Settings tab (variable shadowing translation function)
+- 🐛 [Fixed] Crash on macOS/Linux when `.profile` does not exist
+- 🐛 [Fixed] Multiple language initialization and fallback issues
 
 For complete release notes, please check [CHANGELOG.en.md](CHANGELOG.en.md)
 

@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.13] - 2026-08-01
+
+### Added
+- 首次启动语言选择对话框（中文/English）
+- 系统语言自动检测（QLocale / locale / 环境变量，跨平台）
+- 配置文件损坏时引导用户重新选择语言
+
+### Changed
+- 默认语言改为根据系统语言自动检测，不再硬编码为中文
+- 启动时在创建主窗口前同步 i18n_manager，确保所有标签页按用户选择的语言渲染
+- 语言检测优先使用 QLocale.system()，避免 Python 3.11+ 废弃的 locale.getdefaultlocale()
+
+### Fixed
+- 修复 Windows 下点击 Settings 标签页应用崩溃（变量遮蔽翻译函数导致 UnboundLocalError）
+- 修复 macOS/Linux 下 .profile 不存在时点击 Settings 崩溃
+- 修复环境变量预览异常兜底逻辑覆盖已更新的 UI 值
+- 修复语言回退值硬编码为 zh_CN，绕过系统语言检测
+- 修复配置文件损坏时未标记首次启动，不弹语言选择对话框
+- 修复多处变量遮蔽翻译函数的潜在隐患
+
+
 ## [1.0.12] - 2026-05-02
 
 ### Added

@@ -1,6 +1,6 @@
 # JDK 版本管理工具
 
-[![Version](https://img.shields.io/badge/version-1.0.12-blue)](https://github.com/l06066hb/jvman/releases)
+[![Version](https://img.shields.io/badge/version-1.0.13-blue)](https://github.com/l06066hb/jvman/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20|%20macOS%20|%20Linux-lightgrey.svg)](https://github.com/l06066hb/jvman)
 [![Python](https://img.shields.io/badge/python-3.8+-green.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -189,13 +189,13 @@ python scripts/build.py --platform windows --type all
 
 ## 最新版本
 
-v1.0.12 的主要更新：
-- ✨ [Added] 新增 macOS Apple Silicon (M 系列) 原生构建（macos-14 runner）
-- ✨ [Added] 新增 Linux ARM64 构建（ubuntu-24.04-arm runner）
-- ✨ [Added] Intel/ARM 版本
-- ✨ [Added] arch 的安装/便携包
-- 🔄 [Changed] Python 版本由 3.8 升级到 3.11（3.8 不支持 Apple Silicon 原生）
-- 🔄 [Changed] 安装包 Architecture 字段由硬编码 amd64 改为按构建架构动态生成
+v1.0.13 的主要更新：
+- ✨ [Added] 首次启动时弹出语言选择对话框（中文/English）
+- ✨ [Added] 自动检测系统语言作为默认语言（跨平台，基于 QLocale / locale / 环境变量）
+- 🔄 [Changed] 默认语言不再硬编码为中文，改为根据系统语言自动检测
+- 🐛 [Fixed] 修复 Windows 下点击 Settings 标签页导致应用崩溃的严重 bug（变量遮蔽翻译函数）
+- � [Fixed] 修复 macOS/Linux 下 `.profile` 不存在时点击 Settings 崩溃
+- � [Fixed] 修复多个语言初始化和回退逻辑问题
 
 完整的更新历史请查看 [CHANGELOG.md](CHANGELOG.md)
 

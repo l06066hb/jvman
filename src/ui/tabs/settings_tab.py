@@ -102,8 +102,10 @@ class SettingsTab(QWidget):
         # 确保必要的目录存在
         self._ensure_directories()
 
-        # 初始化语言设置
-        saved_language = self.config.get("language", "zh_CN")
+        # 初始化语言设置（回退到 i18n_manager 当前语言，而非硬编码中文）
+        saved_language = self.config.get(
+            "language", i18n_manager.get_current_language()
+        )
         i18n_manager.switch_language(saved_language)
 
         # 添加标志位防止循环调用
@@ -945,7 +947,11 @@ class SettingsTab(QWidget):
                         color = "#dc3545"
                     # 如果是当前使用的配置文件，添加标记
                     current = ""
-                    if config_file and os.path.samefile(file_path, config_file):
+                    if (
+                        config_file
+                        and os.path.exists(config_file)
+                        and os.path.samefile(file_path, config_file)
+                    ):
                         current = f" <span style='color: #1a73e8;'>({_('settings.env.config_files.current.title')})</span>"
 
                     file_label = QLabel(
@@ -2060,8 +2066,9 @@ class SettingsTab(QWidget):
                 widget.style().polish(widget)
 
         except Exception as e:
+            # 仅记日志，不修改已更新的 UI 控件——预览失败不影响功能，
+            # 下次切换标签页或修改设置时会重新触发 update_env_preview
             logger.error(f"更新环境变量预览失败: {str(e)}")
-            self.env_preview.setText(f"更新预览失败: {str(e)}")
 
     def restore_auto_settings(self):
         """恢复自动设置状态"""
@@ -2220,7 +2227,7 @@ class SettingsTab(QWidget):
                         winreg.KEY_READ,
                     )
                     try:
-                        value, _ = winreg.QueryValueEx(key, name)
+                        value, _reg_type = winreg.QueryValueEx(key, name)
                         return value
                     except WindowsError:
                         return os.environ.get(name, _("settings.env.not_set"))
@@ -2328,7 +2335,7 @@ class SettingsTab(QWidget):
 
     def select_config_file(self):
         """选择 shell 配置文件"""
-        file_path, _ = QFileDialog.getOpenFileName(
+        file_path, _filter = QFileDialog.getOpenFileName(
             self,
             _("settings.messages.select_config_file"),
             os.path.expanduser("~"),
@@ -3073,7 +3080,7 @@ class SettingsTab(QWidget):
                 system_vars = {}
                 while True:
                     try:
-                        name, value, _ = winreg.EnumValue(key, i)
+                        name, value, _reg_type = winreg.EnumValue(key, i)
                         upper_name = name.upper()
                         if (
                             upper_name in ["JAVA_HOME", "CLASSPATH"]

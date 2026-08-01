@@ -1,6 +1,8 @@
 import os
 import sys
 import json
+import locale
+import platform
 from loguru import logger
 from packaging import version
 
@@ -68,7 +70,12 @@ class VersionManager:
                     if "features" in config and "i18n" in config["features"]:
                         self.supported_languages = config["features"]["i18n"]
                         if self.supported_languages:
-                            self.default_language = self.supported_languages[0]
+                            # 根据系统语言自动选择默认语言，而非固定取列表第一项
+                            detected = self._detect_system_language()
+                            if detected:
+                                self.default_language = detected
+                            else:
+                                self.default_language = self.supported_languages[0]
                     # 加载应用信息
                     if "name" in config:
                         self._app_info["name"] = config["name"]
@@ -90,6 +97,99 @@ class VersionManager:
     def get_default_language(self):
         """获取默认语言"""
         return self.default_language
+
+    def _detect_system_language(self):
+        """检测系统语言，返回 supported_languages 中的匹配项
+
+        优先级：
+        1. PyQt6 QLocale.system().name()（跨平台，无废弃问题）
+        2. locale.getlocale()
+        3. 环境变量 LC_ALL / LC_MESSAGES / LANG
+        4. macOS: defaults read -g AppleLocale
+        5. Windows: GetUserDefaultLocaleName (ctypes)
+        匹配规则：包含 "zh" 视为中文，否则视为英文。
+        检测失败或未匹配到支持语言时返回 None。
+        """
+        try:
+            sys_lang = ""
+
+            # 1. QLocale.system() — PyQt6 跨平台，对 GUI 应用最准确
+            try:
+                from PyQt6.QtCore import QLocale
+
+                qname = QLocale.system().name()
+                if qname and qname != "C":
+                    sys_lang = qname
+            except Exception:
+                pass
+
+            # 2. locale.getlocale()（非废弃 API）
+            if not sys_lang:
+                try:
+                    loc = locale.getlocale()
+                    if loc and loc[0]:
+                        sys_lang = loc[0]
+                except Exception:
+                    pass
+
+            # 3. 环境变量
+            if not sys_lang:
+                for env_var in ("LC_ALL", "LC_MESSAGES", "LANG"):
+                    env_val = os.environ.get(env_var)
+                    if env_val:
+                        sys_lang = env_val
+                        break
+
+            # 4. macOS 特定方式
+            if not sys_lang and platform.system() == "Darwin":
+                try:
+                    import subprocess
+
+                    result = subprocess.run(
+                        ["defaults", "read", "-g", "AppleLocale"],
+                        capture_output=True,
+                        encoding="utf-8",
+                        timeout=2,
+                    )
+                    if result.returncode == 0 and result.stdout.strip():
+                        sys_lang = result.stdout.strip()
+                except Exception:
+                    pass
+
+            # 5. Windows 特定方式
+            if not sys_lang and platform.system() == "Windows":
+                try:
+                    import ctypes
+
+                    buf = ctypes.create_unicode_buffer(85)
+                    if (
+                        ctypes.windll.kernel32.GetUserDefaultLocaleName(buf, 85)
+                        and buf.value
+                    ):
+                        sys_lang = buf.value
+                except Exception:
+                    pass
+
+            if not sys_lang:
+                logger.debug("System language not detected, using fallback")
+                return None
+
+            sys_lang_lower = sys_lang.lower()
+            logger.debug(f"Detected system language: {sys_lang}")
+
+            # 匹配到支持的语言
+            if "zh" in sys_lang_lower:
+                target = "zh_CN"
+            else:
+                target = "en_US"
+
+            if target in self.supported_languages:
+                return target
+            # 兜底：若检测到的目标不在支持列表中，返回 None 让调用方使用列表第一项
+            return None
+        except Exception as e:
+            logger.error(f"检测系统语言失败: {str(e)}")
+            return None
 
     def get_supported_languages(self):
         """获取支持的语言列表"""

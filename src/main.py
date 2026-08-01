@@ -83,6 +83,7 @@ try:
     from utils.platform_manager import platform_manager
     from utils.version_manager import version_manager
     from utils.theme_manager import ThemeManager
+    from utils.i18n_manager import i18n_manager
 except Exception as e:
     error_msg = (
         f"Failed to import required modules:\n{str(e)}\n{traceback.format_exc()}"
@@ -90,6 +91,74 @@ except Exception as e:
     logger.exception(error_msg)
     show_error_message(error_msg)
     sys.exit(1)
+
+
+def show_language_selection_dialog():
+    """首次启动时弹出语言选择对话框
+
+    对话框内容语言无关（同时显示中英文），让用户选择界面语言。
+    返回选中的语言代码（zh_CN / en_US），用户关闭对话框则返回 None。
+    """
+    try:
+        from PyQt6.QtWidgets import (
+            QDialog,
+            QVBoxLayout,
+            QLabel,
+            QPushButton,
+            QHBoxLayout,
+        )
+        from PyQt6.QtCore import Qt
+
+        dialog = QDialog()
+        dialog.setWindowTitle("Language / 语言选择")
+        dialog.setModal(True)
+        dialog.setFixedSize(360, 200)
+
+        layout = QVBoxLayout(dialog)
+        layout.setSpacing(16)
+        layout.setContentsMargins(24, 24, 24, 24)
+
+        title = QLabel("Please select the application language:\n请选择应用界面语言：")
+        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        title.setStyleSheet("font-size: 14px;")
+        layout.addWidget(title)
+
+        btn_layout = QHBoxLayout()
+        btn_layout.setSpacing(16)
+
+        zh_btn = QPushButton("中文")
+        zh_btn.setMinimumHeight(44)
+        zh_btn.setStyleSheet(
+            "QPushButton { font-size: 15px; padding: 8px 24px; }"
+        )
+        en_btn = QPushButton("English")
+        en_btn.setMinimumHeight(44)
+        en_btn.setStyleSheet(
+            "QPushButton { font-size: 15px; padding: 8px 24px; }"
+        )
+
+        result = {"lang": None}
+
+        def pick_zh():
+            result["lang"] = "zh_CN"
+            dialog.accept()
+
+        def pick_en():
+            result["lang"] = "en_US"
+            dialog.accept()
+
+        zh_btn.clicked.connect(pick_zh)
+        en_btn.clicked.connect(pick_en)
+
+        btn_layout.addWidget(zh_btn)
+        btn_layout.addWidget(en_btn)
+        layout.addLayout(btn_layout)
+
+        dialog.exec()
+        return result["lang"]
+    except Exception as e:
+        logger.exception(f"语言选择对话框显示失败: {str(e)}")
+        return None
 
 
 def setup_logging():
@@ -216,6 +285,23 @@ def main():
         # 初始化配置
         config = ConfigManager()
         logger.debug("Configuration initialized")
+
+        # 首次启动时让用户选择界面语言（避免非中文用户首次看到全中文界面）
+        if getattr(config, "first_launch", False):
+            selected_lang = show_language_selection_dialog()
+            if selected_lang:
+                config.set("language", selected_lang)
+                config.save()
+                logger.debug(f"首次启动语言选择: {selected_lang}")
+            else:
+                logger.debug("首次启动语言选择对话框被关闭，使用检测到的默认语言")
+
+        # 在创建主窗口前，将 i18n_manager 同步到用户保存的语言
+        # 确保所有标签页（DownloadTab/LocalTab 等在 SettingsTab 之前创建）都按正确语言渲染
+        saved_lang = config.get("language", i18n_manager.get_current_language())
+        if saved_lang != i18n_manager.get_current_language():
+            i18n_manager.switch_language(saved_lang)
+            logger.debug(f"启动时同步语言: {saved_lang}")
 
         # 初始化主题管理器并应用主题
         ThemeManager.initialize(config)
