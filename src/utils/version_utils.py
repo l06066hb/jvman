@@ -243,14 +243,14 @@ class VersionUtils:
 
             major_version = version_info[0]
 
-            # LTS 版本规律：从 JDK 8 开始，每隔 4 个大版本
-            LTS_VERSIONS = [v for v in range(8, 100, 4)]  # 生成 LTS 版本列表
-            LATEST_VERSION = max(LTS_VERSIONS)  # 最新的 LTS 版本
+            # LTS 规律：8/11/17 为历史 LTS；21 起每 4 个版本一个 LTS（21/25/29…）。
+            # 旧实现 range(8,100,4) 会把 12/16/20/24 误判为 LTS，把 25 误判为过渡版。
+            is_lts = major_version in (8, 11, 17) or (
+                major_version >= 21 and (major_version - 21) % 4 == 0
+            )
 
-            if major_version in LTS_VERSIONS:
+            if is_lts:
                 return _("local.version.type.lts")
-            elif major_version > LATEST_VERSION:
-                return _("local.version.type.latest")
             elif major_version >= 17:
                 return _("local.version.type.interim")
             elif major_version >= 11:

@@ -380,6 +380,11 @@
         }
     },
     "download": {
+        "version_status": {
+            "live": "Version list synced from Adoptium",
+            "offline": "Offline: showing cached or built-in versions",
+            "checking": "Checking for the latest versions…"
+        },
         "group": {
             "select": "Select JDK",
             "info": "Version Information"
@@ -547,6 +552,8 @@
         "info": {
             "download_link": "➜ Click to visit official download page",
             "not_available": "Version information not available",
+            "unknown_release_date": "Release date unavailable",
+            "generic_feature": "No built-in feature notes for this version; see official release notes",
             "resources": "Resources",
             "api_doc": "API Documentation (JDK {version})",
             "language_spec": "Language Specification (JDK {version})",

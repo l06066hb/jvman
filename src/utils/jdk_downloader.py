@@ -5,6 +5,7 @@ from loguru import logger
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
 from datetime import datetime
 import time
+import threading
 from utils.i18n_manager import i18n_manager
 from typing import Dict, List, Optional, Tuple
 from .download_mirrors import DownloadMirrors
@@ -23,52 +24,35 @@ class VersionUpdateThread(QThread):
         self._ = i18n_manager.get_text
 
     def run(self):
-        """运行线程"""
+        """拉取上游完整版本清单；成功后整体替换，失败则明确标记离线。
+
+        旧实现逐个抓取 6 个厂商页面/接口、每个只补一个最新版本号，
+        且没有信号通知界面，导致新版本永远不出现在列表里。
+        """
         try:
-            # Oracle JDK
-            oracle_versions = self.downloader._get_oracle_versions()
-            if oracle_versions:
-                self.downloader.api_config["Oracle JDK"]["versions"] = oracle_versions
-
-            # OpenJDK
-            openjdk_versions = self.downloader._get_openjdk_versions()
-            if openjdk_versions:
-                self.downloader.api_config["OpenJDK"]["versions"] = openjdk_versions
-
-            # Microsoft OpenJDK
-            microsoft_versions = self.downloader._get_microsoft_versions()
-            if microsoft_versions:
-                self.downloader.api_config["Microsoft OpenJDK"][
-                    "versions"
-                ] = microsoft_versions
-
-            # Adoptium
-            adoptium_versions = self.downloader._get_adoptium_versions()
-            if adoptium_versions:
-                self.downloader.api_config["Eclipse Temurin (Adoptium)"][
-                    "versions"
-                ] = adoptium_versions
-
-            # Corretto
-            corretto_versions = self.downloader._get_corretto_versions()
-            if corretto_versions:
-                self.downloader.api_config["Amazon Corretto"][
-                    "versions"
-                ] = corretto_versions
-
-            # Zulu
-            zulu_versions = self.downloader._get_zulu_versions()
-            if zulu_versions:
-                self.downloader.api_config["Azul Zulu"]["versions"] = zulu_versions
-
+            upstream = self.downloader._fetch_upstream_releases()
+            payload = (
+                self.downloader._apply_upstream_releases(upstream)
+                if upstream
+                else self.downloader._mark_offline()
+            )
         except Exception as e:
             logger.error(_("log.error.fetch_failed").format(error=str(e)))
+            payload = self.downloader._mark_offline()
+
+        # 无论在线还是离线都要通知界面，避免 UI 停留在启动瞬间的旧清单
+        try:
+            self.downloader.versions_updated.emit(payload)
+        except Exception as e:
+            logger.error(f"发送版本清单更新信号失败: {str(e)}")
 
 
 class JDKDownloader(QObject):
     """JDK下载管理器"""
 
     # 定义信号
+    # 版本清单刷新完成：{"source": "api"|"builtin", "versions": {...}, "lts": [...]}
+    versions_updated = pyqtSignal(object)
     download_progress = pyqtSignal(int, int)  # 当前大小，总大小
     download_complete = pyqtSignal(bool, str)  # 成功标志，消息
 
@@ -157,6 +141,27 @@ class JDKDownloader(QObject):
             ],
         }
 
+        # 内置清单只作为离线兜底：补齐到当前已发布版本，避免断网时列表停在 23。
+        # 在线时整份清单会被上游 API 覆盖，因此这里无需随每次 JDK 发布再改代码。
+        for _vendor, _versions in self.base_versions.items():
+            _candidates = (
+                ("25",)
+                if _vendor in ("Microsoft OpenJDK", "Amazon Corretto")
+                else ("27", "26", "25", "24")
+            )
+            for _new in _candidates:
+                if _new not in _versions:
+                    _versions.append(_new)
+            _versions.sort(key=int, reverse=True)
+
+        # 版本清单状态（后台线程写、UI 线程读，统一加锁）
+        self._versions_lock = threading.Lock()
+        self.version_source = "builtin"  # api | builtin
+        self.lts_versions = {"8", "11", "17", "21", "25"}
+        self.released_versions = {
+            v for versions in self.base_versions.values() for v in versions
+        }
+
         # 初始化版本信息缓存
         self.version_info_cache = {}
 
@@ -195,7 +200,7 @@ class JDKDownloader(QObject):
             },
             "Microsoft OpenJDK": {
                 "api_url": "https://aka.ms/download-jdk/",
-                "versions": [],  # 将通过 _get_microsoft_versions 动态获取
+                "versions": [],  # 在线同步时由上游 LTS 清单填充
                 "auth_required": False,
             },
             "Amazon Corretto": {
@@ -209,6 +214,10 @@ class JDKDownloader(QObject):
                 "auth_required": False,
             },
         }
+
+        # 断开与内置清单的共享引用：后台线程只能整体替换，不能原地污染离线兜底数据
+        for _cfg in self.api_config.values():
+            _cfg["versions"] = list(_cfg["versions"])
 
         # 异步更新版本列表
         self._async_update_versions()
@@ -241,38 +250,131 @@ class JDKDownloader(QObject):
                 _("downloader.log.error.cleanup_thread_failed").format(error=str(e))
             )
 
+    def _fetch_upstream_releases(self):
+        """获取上游完整版本清单（版本列表的唯一在线数据源）。
+
+        available_releases 覆盖全部已发布 feature 版本，
+        available_lts_releases 给出 LTS 标记。以后 JDK 发新版无需改代码。
+        """
+        try:
+            response = requests.get(
+                "https://api.adoptium.net/v3/info/available_releases", timeout=5
+            )
+            if response.status_code != 200:
+                logger.warning(f"上游版本清单返回 HTTP {response.status_code}")
+                return None
+            data = response.json()
+            releases = data.get("available_releases")
+            if not isinstance(releases, list) or not releases:
+                return None
+            lts = data.get("available_lts_releases") or []
+            return {
+                "available_releases": [str(v) for v in releases],
+                "available_lts_releases": [str(v) for v in lts],
+            }
+        except Exception as e:
+            logger.warning(f"获取上游版本清单失败: {str(e)}")
+            return None
+
+    def _apply_upstream_releases(self, upstream):
+        """把上游清单应用到各发行版，并整体替换（不原地修改）。"""
+        all_versions = sorted(
+            {v for v in upstream["available_releases"] if v.isdigit()},
+            key=int,
+            reverse=True,
+        )
+        lts = {v for v in upstream["available_lts_releases"] if v.isdigit()}
+        if not lts:
+            lts = {v for v in all_versions if self._is_lts_by_rule(int(v))}
+
+        # 这两家只发行 LTS 版本，按 LTS 过滤以免列出上游有而厂商没有的版本
+        lts_only = ("Microsoft OpenJDK", "Amazon Corretto")
+        result = {}
+        with self._versions_lock:
+            for vendor, cfg in self.api_config.items():
+                versions = [v for v in all_versions if v in lts] if vendor in lts_only else list(all_versions)
+                # 保留内置清单里的历史版本（上游不收录 9/10/12~15 等）
+                for old in self.base_versions[vendor]:
+                    if old not in versions:
+                        versions.append(old)
+                versions.sort(key=int, reverse=True)
+                cfg["versions"] = versions
+                result[vendor] = list(versions)
+            self.lts_versions = set(lts)
+            self.released_versions = set(all_versions) | {
+                v for versions in result.values() for v in versions
+            }
+            self.version_source = "api"
+
+        logger.info(
+            f"上游版本清单已同步：{len(all_versions)} 个版本，LTS = {sorted(lts, key=int)}"
+        )
+        return {
+            "source": "api",
+            "versions": result,
+            "lts": sorted(lts, key=int),
+        }
+
+    def _mark_offline(self):
+        """上游不可用时保留当前清单并标记离线，不让界面悄悄退回旧数据。"""
+        with self._versions_lock:
+            result = {
+                vendor: list(cfg["versions"])
+                for vendor, cfg in self.api_config.items()
+            }
+            self.version_source = "builtin"
+        logger.warning("上游版本清单不可用，界面将标注为离线版本列表")
+        return {
+            "source": "builtin",
+            "versions": result,
+            "lts": sorted(self.lts_versions, key=int),
+        }
+
+    @staticmethod
+    def _is_lts_by_rule(major):
+        """OpenJDK LTS 规律：8/11/17，之后从 21 起每 4 个版本一个 LTS。"""
+        return major in (8, 11, 17) or (major >= 21 and (major - 21) % 4 == 0)
+
+    def is_lts(self, version):
+        """判断主版本号是否为 LTS（在线时以上游返回的 LTS 列表为准）。"""
+        try:
+            major = str(version).split(".")[0]
+            with self._versions_lock:
+                return major in self.lts_versions
+        except Exception:
+            return False
+
+    def is_released(self, version):
+        """该版本是否已正式发布（用于跳过 EA 页面探测）。"""
+        try:
+            major = str(version).split(".")[0]
+            with self._versions_lock:
+                return major in self.released_versions
+        except Exception:
+            return False
+
+    def get_version_source(self):
+        """返回当前版本清单来源：api 或 builtin。"""
+        return self.version_source
+
+    def refresh_versions_from_upstream(self):
+        """手动刷新：重新拉取上游清单，完成后发 versions_updated 信号。"""
+        self._async_update_versions()
+
     def get_available_versions(self, vendor):
-        """获取指定发行版可用的JDK版本列表"""
+        """获取指定发行版可用的 JDK 版本列表（返回副本，避免外部修改内部状态）。"""
         try:
             logger.debug(
                 _("downloader.log.debug.fetching_versions").format(vendor=vendor)
             )
-            if vendor not in self.api_config:
-                logger.warning(
-                    _("downloader.error.unsupported_vendor").format(vendor=vendor)
-                )
-                return self.base_versions.get(vendor, [])
-
-            if "versions" not in self.api_config[vendor]:
-                logger.error(
-                    _("downloader.error.no_versions_found").format(vendor=vendor)
-                )
-                return self.base_versions.get(vendor, [])
-
-            versions = self.api_config[vendor]["versions"]
-            if not versions:
-                logger.warning(
-                    _("downloader.warning.empty_versions").format(vendor=vendor)
-                )
-                return self.base_versions.get(vendor, [])
-
-            return versions
-
+            with self._versions_lock:
+                versions = self.api_config.get(vendor, {}).get("versions")
+                if versions:
+                    return list(versions)
+            return list(self.base_versions.get(vendor, []))
         except Exception as e:
             logger.error(_("downloader.log.error.fetch_failed").format(error=str(e)))
-            logger.debug(f"API Config: {self.api_config}")
-            # 如果出错，返回基础版本列表
-            return self.base_versions.get(vendor, [])
+            return list(self.base_versions.get(vendor, []))
 
     def get_version_info(self, vendor, version):
         """获取版本详细信息"""
@@ -396,8 +498,8 @@ class JDKDownloader(QObject):
             try:
                 if vendor == "OpenJDK":
                     # 检查是否是 EA 版本
-                    if version in version_features:
-                        # 如果在版本特性映射中，说明是已发布的正式版本
+                    if version in version_features or self.is_released(version):
+                        # 静态特性表或上游已发布清单中出现的都是正式版本
                         is_ea = False
                     else:
                         # 检查是否是 EA 版本
@@ -446,7 +548,7 @@ class JDKDownloader(QObject):
                     "version_detail", version
                 ),
                 "release_date": version_features.get(version, {}).get(
-                    "release_date", _("common.loading")
+                    "release_date", _("version.info.unknown_release_date")
                 ),
                 "jvm_impl": "HotSpot",
                 "arch": "x86_64",
@@ -455,9 +557,10 @@ class JDKDownloader(QObject):
                 "release_notes": "",
                 "support_policy": "",
                 "version_features": version_features.get(version, {}).get(
-                    "features", []
+                    "features", ["version.info.generic_feature"]
                 ),
-                "is_lts": version_features.get(version, {}).get("lts", False),
+                # LTS 以上游数据为准，不再依赖止于 23 的静态特性表
+                "is_lts": self.is_lts(version),
                 "is_ea": is_ea,
                 "is_temurin": is_temurin,
             }
@@ -1089,11 +1192,57 @@ class JDKDownloader(QObject):
                     return url
 
             # 如果没有镜像源或镜像源获取失败，使用官方源
-            return self._get_download_link(vendor, version)
+            url = self._get_download_link(vendor, version)
+            if url:
+                return url
+
+            # 新发布的版本往往还没有厂商专属映射表；按版本号从上游 API 动态解析，
+            # 避免「列表里能选、点了却没有下载链接」（沿用 OpenJDK 分支既有的 Temurin 回退策略）
+            if self.is_released(version):
+                fallback = self._get_temurin_download_url(version)
+                if fallback:
+                    logger.warning(
+                        f"{vendor} JDK {version} 暂无专属下载链接，已回退到 Temurin 官方构建"
+                    )
+                    return fallback
+            return None
 
         except Exception as e:
             logger.error(f"获取下载链接失败: {str(e)}")
             return None
+
+    def _get_temurin_download_url(self, version):
+        """按版本号从 Adoptium API 动态解析下载链接，新增版本无需维护映射表。"""
+        try:
+            from .platform_manager import platform_manager
+
+            if platform_manager.is_windows:
+                os_name = "windows"
+            elif platform_manager.is_macos:
+                os_name = "macos"
+            else:
+                os_name = "linux"
+
+            response = requests.get(
+                f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot",
+                params={
+                    "architecture": platform_manager.get_arch(),
+                    "image_type": "jdk",
+                    "os": os_name,
+                    "vendor": "eclipse",
+                    "page_size": 1,
+                },
+                timeout=5,
+            )
+            if response.status_code != 200:
+                return None
+            data = response.json()
+            if isinstance(data, list) and data:
+                link = data[0].get("binary", {}).get("package", {}).get("link")
+                return link or None
+        except Exception as e:
+            logger.warning(f"动态解析 JDK {version} 下载链接失败: {str(e)}")
+        return None
 
     def download(
         self,
@@ -1411,6 +1560,10 @@ class JDKDownloader(QObject):
         finally:
             if response:
                 response.close()
+
+    # 以下按厂商抓页面的旧实现已不再作为版本清单数据源：
+    # 清单统一由 _fetch_upstream_releases() 从 Adoptium API 获取（见 VersionUpdateThread）。
+    # 保留仅供兼容历史调用，调用结果不会自动刷新界面。
 
     def _get_oracle_versions(self):
         """获取Oracle JDK版本列表"""

@@ -573,6 +573,10 @@ class DownloadTab(QWidget):
         super().__init__()
         self.config = config
         self.downloader = JDKDownloader()
+        # 必须在 init_ui 之前连接：后台同步线程可能很快完成
+        self.downloader.versions_updated.connect(self.on_versions_updated)
+        self._version_source = "builtin"
+        self._version_status_key = "checking"
         self.progress_dialog = None
         self.download_thread = None
         self.install_thread = None
@@ -636,6 +640,9 @@ class DownloadTab(QWidget):
         # 如果有版本信息显示，更新版本信息
         if hasattr(self, "version_combo") and self.version_combo.currentText():
             self.on_version_changed(self.version_combo.currentText())
+
+        # 语言切换后重刷来源提示
+        self._set_version_status(self._version_status_key)
 
     def init_ui(self):
         """初始化界面"""
@@ -720,6 +727,13 @@ class DownloadTab(QWidget):
         self.version_combo.setStyleSheet(self.vendor_combo.styleSheet())
         version_layout.addWidget(version_label)
         version_layout.addWidget(self.version_combo)
+        # 版本清单来源提示（在线同步 / 离线兜底 / 检查中）
+        self.version_source_label = QLabel("")
+        self.version_source_label.setObjectName("version_source_label")
+        self.version_source_label.setStyleSheet(
+            "font-size: 11px; color: #888888;"
+        )
+        version_layout.addWidget(self.version_source_label)
 
         # 刷新和下载按钮容器
         button_container = QWidget()
@@ -887,7 +901,7 @@ class DownloadTab(QWidget):
 
     def connect_signals(self):
         """连接信号"""
-        self.refresh_button.clicked.connect(self.refresh_versions)
+        self.refresh_button.clicked.connect(self.on_refresh_clicked)
         self.download_button.clicked.connect(self.start_download)
         self.vendor_combo.currentTextChanged.connect(self.on_vendor_changed)
         self.version_combo.currentTextChanged.connect(self.on_version_changed)
@@ -1591,10 +1605,7 @@ class DownloadTab(QWidget):
         self.download_thread.start()
 
     def on_vendor_changed(self, vendor):
-        """处理发行版变更"""
-        # 清除当前版本缓存
-        self.version_cache.clear_cache(vendor)
-        # 刷新版本列表
+        """处理发行版变更（保留已同步的在线清单，不再清缓存）"""
         self.refresh_versions()
 
     def on_version_changed(self, version):
@@ -1698,39 +1709,80 @@ class DownloadTab(QWidget):
             self.version_info_label.setText("")
 
     def refresh_versions(self):
-        """刷新版本列表"""
-        self.version_combo.clear()
+        """刷新版本列表：先显示缓存/内置清单，再由上游同步结果自动覆盖"""
         vendor = self.vendor_combo.currentText()
+        cached = self.version_cache.get_cached_versions(vendor)
+        versions = cached or self.downloader.get_available_versions(vendor)
+        self._render_versions(versions, preserve_selection=False)
+        self._set_version_status(
+            "live" if self.downloader.get_version_source() == "api" else "checking"
+        )
+        QTimer.singleShot(0, lambda: self._update_versions_async(vendor))
 
-        # 先尝试从缓存获取版本列表
-        cached_versions = self.version_cache.get_cached_versions(vendor)
-        if cached_versions:
-            for version in cached_versions:
-                self.version_combo.addItem(f"JDK {version}", version)
-            # 如果缓存存在，在后台更新版本列表
-            QTimer.singleShot(0, lambda: self._update_versions_async(vendor))
+    def _render_versions(self, versions, preserve_selection=True):
+        """重建版本下拉框，尽量保留用户当前选择"""
+        current = self.version_combo.currentData() if preserve_selection else None
+        self.version_combo.blockSignals(True)
+        self.version_combo.clear()
+        for version in versions:
+            self.version_combo.addItem(f"JDK {version}", version)
+        self.version_combo.blockSignals(False)
+
+        if self.version_combo.count() == 0:
+            self.version_combo.addItem(_("download.error.no_version_info"))
+            return
+        if current:
+            index = self.version_combo.findData(current)
+            self.version_combo.setCurrentIndex(index if index >= 0 else 0)
         else:
-            # 如果没有缓存，直接获取版本列表
-            self._update_versions_async(vendor)
+            self.version_combo.setCurrentIndex(0)
+
+    def _set_version_status(self, key):
+        """更新版本清单来源提示（live / offline / checking）"""
+        self._version_status_key = key
+        if hasattr(self, "version_source_label"):
+            self.version_source_label.setText(_(f"download.version_status.{key}"))
+
+    def on_refresh_clicked(self):
+        """手动刷新：重新请求上游，完成后由 versions_updated 信号重绘"""
+        self.refresh_button.setEnabled(False)
+        self.refresh_button.setText(_("common.loading"))
+        self._set_version_status("checking")
+        self.downloader.refresh_versions_from_upstream()
+
+    def on_versions_updated(self, payload):
+        """上游同步完成后自动重绘——版本列表随上游发布自动更新的关键"""
+        try:
+            source = (
+                payload.get("source", "builtin")
+                if isinstance(payload, dict)
+                else "builtin"
+            )
+            self._version_source = source
+            vendor = self.vendor_combo.currentText()
+            versions = self.downloader.get_available_versions(vendor)
+            self._render_versions(versions, preserve_selection=True)
+            # 只有在线数据才写缓存，避免离线时把完整清单覆盖成内置清单
+            if source == "api":
+                self.version_cache.update_cache(vendor, versions)
+                self._set_version_status("live")
+            else:
+                self._set_version_status("offline")
+        except Exception as e:
+            logger.error(f"应用上游版本清单失败: {str(e)}")
+            self._set_version_status("offline")
+        finally:
+            self.refresh_button.setEnabled(True)
+            self.refresh_button.setText(_("download.button.refresh"))
 
     def _update_versions_async(self, vendor):
-        """异步更新版本列表"""
+        """读取当前清单并渲染；真正的网络同步由 versions_updated 信号负责"""
         try:
-            # 显示加载状态
-            self.refresh_button.setEnabled(False)
-            self.refresh_button.setText(_("common.loading"))
-
-            # 获取新的版本列表
             versions = self.downloader.get_available_versions(vendor)
-
-            # 更新UI
-            self.version_combo.clear()
-            for version in versions:
-                self.version_combo.addItem(f"JDK {version}", version)
-
-            # 更新缓存
-            self.version_cache.update_cache(vendor, versions)
-
+            self._render_versions(versions, preserve_selection=True)
+            if self.downloader.get_version_source() == "api":
+                self.version_cache.update_cache(vendor, versions)
+                self._set_version_status("live")
         except Exception as e:
             logger.error(f"获取版本列表失败: {str(e)}")
             QMessageBox.warning(
@@ -1738,14 +1790,7 @@ class DownloadTab(QWidget):
                 _("common.error"),
                 _("download.error.fetch_failed").format(error=str(e)),
             )
-        finally:
-            # 恢复按钮状态
-            self.refresh_button.setEnabled(True)
-            self.refresh_button.setText(_("download.button.refresh"))
-
-            # 如果列表为空，显示提示
-            if self.version_combo.count() == 0:
-                self.version_combo.addItem(_("download.error.no_version_info"))
+            self._set_version_status("offline")
 
     def update_settings(self):
         """更新设置"""

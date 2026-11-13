@@ -382,6 +382,11 @@
         }
     },
     "download": {
+        "version_status": {
+            "live": "已同步最新版本清单（Adoptium）",
+            "offline": "离线：显示缓存或内置版本清单",
+            "checking": "正在检查最新版本…"
+        },
         "group": {
             "select": "选择 JDK",
             "info": "版本信息"
@@ -535,6 +540,8 @@
         "info": {
             "download_link": "➜ 点击访问官方下载页面",
             "not_available": "暂无版本信息",
+            "unknown_release_date": "暂无发布日期信息",
+            "generic_feature": "该版本暂无内置特性说明，详情见官方发行说明",
             "resources": "相关资源",
             "api_doc": "API 文档（JDK {version}）",
             "language_spec": "语言规范（JDK {version}）",
