@@ -258,9 +258,34 @@ def run_as_admin():
     return True
 
 
+def install_exception_hook():
+    """安装全局异常钩子。
+
+    PyQt6 默认会把 Qt 事件回调（showEvent / 槽函数）中未捕获的异常交给
+    qFatal()，进程直接退出且不显示任何提示，用户看到的就是"闪退"。
+    这里统一记录堆栈并给出提示，避免任何异常静默终止程序。
+    """
+
+    def hook(exc_type, exc_value, exc_tb):
+        try:
+            detail = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
+            logger.error(f"Unhandled exception:\n{detail}")
+        except Exception:
+            pass
+        try:
+            show_error_message(
+                f"发生未处理的错误：{exc_value}\n\n详细信息已写入日志文件。"
+            )
+        except Exception:
+            pass
+
+    sys.excepthook = hook
+
+
 def main():
     """主函数"""
     try:
+        install_exception_hook()
         # 检查管理员权限
         if platform_manager.requires_admin and not is_admin():
             run_as_admin()

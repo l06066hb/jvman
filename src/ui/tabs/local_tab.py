@@ -1113,11 +1113,46 @@ class LocalTab(QWidget):
             self.refresh_jdk_list()
             # 发送版本变更信号
             self.version_changed.emit()
-            QMessageBox.information(
-                self,
-                _("local.dialog.success"),
-                _("local.dialog.version_switched").format(version=jdk["version"]),
-            )
+
+            # 切换软链接只改变 current 的指向。只有系统 JAVA_HOME 指向这个软链接时，
+            # 命令行里的 java 才会跟着变；否则必须到「设置」里应用环境变量，
+            # 不能无条件提示「切换成功」（Issue #IK9021）。
+            env_pending = False
+            try:
+                current_java_home = get_environment_variable("JAVA_HOME")
+                if not current_java_home or current_java_home == _(
+                    "settings.env.not_set"
+                ):
+                    env_pending = True
+                else:
+                    actual = os.path.normcase(
+                        os.path.normpath(
+                            os.path.expandvars(current_java_home.strip("\"'"))
+                        )
+                    )
+                    expected = {
+                        os.path.normcase(os.path.normpath(junction_path)),
+                        os.path.normcase(os.path.abspath(junction_path)),
+                    }
+                    env_pending = actual not in expected
+            except Exception as e:
+                logger.error(f"检查 JAVA_HOME 是否指向软链接失败: {e}")
+                env_pending = True
+
+            if env_pending:
+                QMessageBox.warning(
+                    self,
+                    _("local.dialog.warning"),
+                    _("local.dialog.switch.env_pending_message").format(
+                        version=jdk["version"]
+                    ),
+                )
+            else:
+                QMessageBox.information(
+                    self,
+                    _("local.dialog.success"),
+                    _("local.dialog.version_switched").format(version=jdk["version"]),
+                )
         else:
             QMessageBox.warning(
                 self, _("local.dialog.error"), _("local.dialog.switch_failed")

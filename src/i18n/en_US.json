@@ -841,6 +841,7 @@
                 "success_message": "Successfully switched to new JDK version",
                 "success_message_windows": "Successfully switched to new JDK version\nEnvironment variables have been updated automatically",
                 "success_message_unix": "Successfully switched to new JDK version\nPlease run the following command to update environment variables:",
+                "env_pending_message": "Switched to JDK {version} inside the app, but system JAVA_HOME does not point to the symlink directory yet, so java in a terminal still uses the old version.\n\nGo to Settings > Apply Environment Variables, then reopen your terminal.",
                 "error_title": "Switch Failed",
                 "error_message": "Failed to switch JDK version\nPlease check directory permissions and path"
             },

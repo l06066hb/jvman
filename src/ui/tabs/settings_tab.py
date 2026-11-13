@@ -1683,9 +1683,22 @@ class SettingsTab(QWidget):
                         f"发送环境变量更改通知时出现警告（不影响设置）: {str(e)}"
                     )
 
-                QMessageBox.information(
-                    self, _("common.success"), _("settings.messages.env_update_windows")
-                )
+                # 只有全部写入成功才提示成功；否则明确告知哪些项失败。
+                # 原先 success / error_messages 收集后从未使用，权限不足时也会误报成功。
+                if success:
+                    QMessageBox.information(
+                        self,
+                        _("common.success"),
+                        _("settings.messages.env_update_windows"),
+                    )
+                else:
+                    QMessageBox.critical(
+                        self,
+                        _("common.error"),
+                        _("settings.messages.env_update_partial_failed").format(
+                            errors="\n".join(error_messages)
+                        ),
+                    )
             else:
                 # Unix (macOS/Linux) 环境变量处理逻辑
                 # 获取配置文件路径

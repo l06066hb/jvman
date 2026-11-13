@@ -730,6 +730,7 @@
                 "success_message": "已成功切换到新的 JDK 版本",
                 "success_message_windows": "已成功切换到新的 JDK 版本\n环境变量已自动更新",
                 "success_message_unix": "已成功切换到新的 JDK 版本\n请运行以下命令更新环境变量：",
+                "env_pending_message": "应用内已切换到 JDK {version}，但系统 JAVA_HOME 尚未指向软链接目录，命令行里的 java 仍是旧版本。\n\n请到「设置 → 应用环境变量」完成配置，然后重新打开终端。",
                 "error_title": "切换失败",
                 "error_message": "切换 JDK 版本失败\n请检查目录权限和路径"
             }
