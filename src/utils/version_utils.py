@@ -351,6 +351,10 @@ class VersionUtils:
 
             version_str = version_str.lower().strip()
 
+            # 去掉 +build 构建号（如 21.0.2+13），避免后续 int() 解析失败
+            if "+" in version_str:
+                version_str = version_str.split("+", 1)[0]
+
             # 处理 1.8.0_392 格式
             if "_" in version_str:
                 base_ver, update = version_str.split("_")

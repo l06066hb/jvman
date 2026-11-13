@@ -222,12 +222,14 @@ class ConfigManager:
                     # 更新现有JDK的信息
                     existing_jdk.update(jdk_info)
                     self.set("mapped_jdks", mapped_jdks)
+                    self.save()
                     return True
             except Exception:
                 continue
 
         mapped_jdks.append(jdk_info)
         self.set("mapped_jdks", mapped_jdks)
+        self.save()
         return True
 
     def add_downloaded_jdk(self, jdk_info):
@@ -264,6 +266,7 @@ class ConfigManager:
                         # 更新现有JDK的信息
                         existing_jdk.update(jdk_info)
                         self.set("downloaded_jdks", downloaded_jdks)
+                        self.save()
                         logger.debug(f"更新已存在的JDK信息: {jdk_info}")
                         return True
                 except Exception:
@@ -297,6 +300,7 @@ class ConfigManager:
             jdk_info["type"] = "downloaded"
             downloaded_jdks.append(jdk_info)
             self.set("downloaded_jdks", downloaded_jdks)
+            self.save()
             logger.debug(f"成功添加下载的JDK: {jdk_info}")
             return True
 
@@ -533,6 +537,7 @@ Categories=Development;
                 # 如果不存在，添加到列表
                 jdks.append(jdk_info)
                 self.set("jdks", jdks)
+                self.save()
                 return True
 
         except Exception as e:

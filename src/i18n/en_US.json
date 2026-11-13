@@ -23,7 +23,8 @@
             "load_failed": "Failed to load settings: {error}",
             "invalid_path": "Invalid or inaccessible path: {path}\nPlease check:\n1. If the directory exists\n2. If you have sufficient permissions\n3. If the path contains special characters",
             "create_dir_failed": "Failed to create directory: {error}",
-            "permission_denied": "Insufficient permissions to access path: {path}"
+            "permission_denied": "Insufficient permissions to access path: {path}",
+            "backup_failed": "Failed to back up environment variables"
         },
         "sections": {
             "basic": "Basic Settings",
@@ -261,7 +262,9 @@
         "operation_success": "Operation successful",
         "operation_failed": "Operation failed",
         "unknown_error": "Unknown error",
-        "debug": "Debug"
+        "debug": "Debug",
+        "complete": "Done",
+        "copy": "Copy"
     },
     "install": {
         "confirm": {
@@ -291,7 +294,13 @@
             "zip_corrupted": "ZIP file is corrupted",
             "invalid_zip": "Invalid ZIP file",
             "no_version": "Version information not found",
-            "add_failed": "Failed to add JDK to configuration"
+            "add_failed": "Failed to add JDK to configuration",
+            "empty_archive": "The archive is empty",
+            "empty_file": "The downloaded file is empty",
+            "empty_zip": "The archive contains no files",
+            "invalid_archive": "The archive is corrupted",
+            "invalid_jdk_structure": "The directory is not a valid JDK",
+            "unsupported_format": "Unsupported file format"
         },
         "time": {
             "seconds": "{seconds} seconds"
@@ -342,6 +351,13 @@
                 "manual": "Manual Download",
                 "cancel": "Cancel",
                 "complete": "Complete"
+            },
+            "error": {
+                "cancel_failed": "Failed to cancel the download: {error}"
+            },
+            "phase": {
+                "downloading": "Downloading",
+                "installing": "Installing"
             }
         },
         "phase": {
@@ -473,7 +489,9 @@
             "admin_rights": {
                 "windows": "Administrator privileges required. Please run the program as administrator.",
                 "unix": "Administrator privileges required. Please enter password to authorize."
-            }
+            },
+            "invalid_format": "Unsupported file format",
+            "verify_failed": "Verification failed, please download again"
         },
         "cache": {
             "using_cached": "Using cached version list",
@@ -528,8 +546,10 @@
                 "success": "Installation Success",
                 "failed": "Installation Failed",
                 "cancelled": "Installation Cancelled"
-            }
-        }
+            },
+            "failed": "Download failed"
+        },
+        "success": "Download completed"
     },
     "version": {
         "badge": {
@@ -728,9 +748,7 @@
             "refreshing_local": "Refreshing local management tab",
             "refresh_complete": "Local management tab refresh complete",
             "auto_update_disabled": "Auto update check is disabled",
-            "check_interval_not_reached": "Less than {hours} hours since last check",
-            "refreshing_local": "Refreshing local management tab",
-            "refresh_complete": "Local management tab refresh complete"
+            "check_interval_not_reached": "Less than {hours} hours since last check"
         },
         "warning": {
             "invalid_check_time": "Invalid last check time format, will check again"
@@ -771,7 +789,12 @@
             "get_changes_failed": "Failed to get update changes: {error}",
             "compare_version_failed": "Failed to compare versions: {error}",
             "update_dir_permission": "No write permission for update directory: {error}",
-            "get_update_path_failed": "Failed to get update save path: {error}"
+            "get_update_path_failed": "Failed to get update save path: {error}",
+            "check_jdk_failed": "Failed to check the JDK",
+            "get_vendor_info_failed": "Failed to get vendor information",
+            "process_failed": "Command execution failed",
+            "process_timeout": "Command execution timed out",
+            "run_java_cmd_failed": "Failed to run the java command"
         }
     },
     "local": {
@@ -786,7 +809,9 @@
             "not_installed": "System Version: Not Installed",
             "unknown": "Unknown",
             "invalid_path": "Invalid Java Path",
-            "no_executable": "Java executable not found"
+            "no_executable": "Java executable not found",
+            "command_failed": "Failed to run java -version",
+            "parse_failed": "Failed to parse the java -version output"
         },
         "jdk": {
             "type": {
@@ -831,7 +856,8 @@
             "error": {
                 "title": "Error",
                 "refresh_failed": "Failed to refresh list",
-                "delete_failed": "Delete failed"
+                "delete_failed": "Delete failed",
+                "remove_failed": "Failed to delete the JDK"
             },
             "warning": "Warning",
             "success": "Success",
@@ -872,7 +898,9 @@
                 "cancel": "Cancel",
                 "ok": "OK"
             },
-            "jdk_not_found": "JDK information not found"
+            "jdk_not_found": "JDK information not found",
+            "switch_failed": "Failed to switch JDK version",
+            "version_switched": "Switched to JDK {version}"
         },
         "error": {
             "symlink_failed": {
@@ -884,7 +912,10 @@
                 "unix": "Failed to set environment variables, please make sure you have permission to modify config file: {config_file}"
             },
             "with_detail": "{base_message}\nDetail: {detail}",
-            "unknown": "Unknown error"
+            "unknown": "Unknown error",
+            "invalid_jdk_path": "Invalid JDK path",
+            "invalid_jdk_version": "Unable to determine the JDK version",
+            "open_dir_failed": "Failed to open the directory: {error}"
         },
         "vendor": {
             "unknown": "Unknown"
@@ -998,8 +1029,8 @@
             "no_file_size": "Unable to get file size",
             "connection_failed": "Failed to connect to server",
             "timeout": "Connection timeout",
-            "request_failed": "Request failed: {error}",
-            "unknown": "An error occurred while checking for updates: {error}",
+            "request_failed": "Request failed (HTTP {status})",
+            "unknown": "Unknown update error: {error}",
             "json_decode_failed": "Failed to parse server response",
             "download_failed": "Download failed: HTTP {status}",
             "download_error": "Download error: {error}",
@@ -1010,11 +1041,16 @@
             "invalid_urls": "Invalid update URLs",
             "invalid_api_url": "Invalid API URL",
             "no_release": "No release version found",
-            "request_failed": "Request failed (HTTP {status})",
             "invalid_release_json": "Invalid release information format",
             "process_release_failed": "Failed to process release information: {error}",
             "no_release_json": "Could not get release.json (HTTP {status}), continuing update process",
-            "get_release_json_failed": "Failed to get release.json: {error}, continuing update process"
+            "get_release_json_failed": "Failed to get release.json: {error}, continuing update process",
+            "cancelled": "Download cancelled",
+            "connection": "Network connection failed",
+            "general": "Update failed: {error}",
+            "incomplete": "The downloaded file is incomplete",
+            "install_failed": "Failed to install the update: {error}",
+            "no_size": "Unable to get the file size from {url}"
         },
         "changes": {
             "no_details": "No update details available",
@@ -1031,7 +1067,12 @@
             "found": "New version {version} is available",
             "prompt": "Would you like to update now?",
             "update_now": "Update Now",
-            "remind_later": "Remind Me Later"
+            "remind_later": "Remind Me Later",
+            "download": {
+                "failed": "Download failed: {error}",
+                "preparing": "Preparing download…",
+                "progress": "Downloading: {percent}%"
+            }
         },
         "package_type": {
             "installer": "Installer",
@@ -1041,6 +1082,38 @@
             "latest_version": "Current version is up to date",
             "check_failed": "Update check failed: {error}",
             "process_failed": "Update check process failed: {error}"
+        },
+        "dialog": {
+            "buttons": {
+                "cancel": "Cancel",
+                "download": "Download update",
+                "later": "Install later",
+                "view_changelog": "View changelog"
+            },
+            "cancel": {
+                "download_confirm": "The update is still downloading. Cancel it?",
+                "title": "Cancel download"
+            },
+            "download": {
+                "complete": "Download complete",
+                "complete_info": "The update has been saved to:\n{path}\n\nYou can install it later.",
+                "install_now": "Install now",
+                "open_folder": "Open folder",
+                "title": "Download update"
+            },
+            "install": {
+                "error": {
+                    "file_not_found": "Installer not found: {path}",
+                    "message": "Failed to start the installer: {error}\n\nYou can install the downloaded update manually.",
+                    "no_permission": "Not enough permissions to install the update",
+                    "title": "Installation error"
+                },
+                "portable_info": "The portable build has been downloaded. Extract it to:\n{path}\n\nThe app will close automatically to finish updating.",
+                "title": "Install update"
+            },
+            "new_version": "New version",
+            "release_notes": "Release notes",
+            "title": "Software update"
         }
     },
     "ide": {
@@ -1239,5 +1312,72 @@
                 "quit": "Quit"
             }
         }
+    },
+    "downloader": {
+        "error": {
+            "access_denied": "Access to the download link was denied (HTTP 403). Try downloading manually or retry later.\nLink: {url}",
+            "cleanup_failed": "Failed to clean up downloaded files: {error}",
+            "connection": "Network connection error.\n\nTry the following:/n1. Check your network connection\n2. Check proxy settings\n3. Download manually: {url}",
+            "create_dir_failed": "Failed to create directory: {error}",
+            "download_failed": "Download failed (HTTP {status}). Try downloading manually or retry later.",
+            "fetch_failed": "Failed to fetch the version list: {error}",
+            "fetch_microsoft_failed": "Failed to fetch Microsoft JDK versions: {error}",
+            "general": "An error occurred while downloading: {error}",
+            "incomplete": "The downloaded file is incomplete. Please try again.",
+            "invalid_url": "Invalid download link (HTTP {status}). Try downloading manually or retry later.\nLink: {url}",
+            "no_size": "Unable to get the file size. Try downloading manually:\n{url}",
+            "no_version_info": "Unable to get version information",
+            "oracle_auth": "An Oracle account is required to download.\n\nSteps:\n1. Open {url}\n2. Sign in to your Oracle account (register first if needed)\n3. Download JDK {version}\n4. Put the file in: {dir}",
+            "path_not_dir": "The target path is not a directory: {path}",
+            "path_not_writable": "The target path is not writable: {path}",
+            "remove_existing_failed": "Failed to remove the existing file: {error}",
+            "timeout": "Download timed out.\n\nTry the following:/n1. Check your network connection\n2. Download manually: {url}",
+            "unsupported_vendor": "Unsupported JDK vendor: {vendor}"
+        },
+        "log": {
+            "debug": {
+                "fetching_versions": "Fetching available versions for {vendor}",
+                "getting_info": "Fetching details for {vendor} JDK {version}"
+            },
+            "error": {
+                "async_update_failed": "Failed to update the version list asynchronously: {error}",
+                "check_link_failed": "Failed to check the OpenJDK {version} download link: {error}",
+                "cleanup_thread_failed": "Cleanup thread failed: {error}",
+                "fetch_adoptium_failed": "Failed to fetch the Adoptium version list: {error}",
+                "fetch_failed": "Failed to fetch the version list: {error}",
+                "fetch_zulu_failed": "Failed to fetch the Zulu version list: {error}",
+                "info_failed": "Failed to fetch version information: {error}"
+            },
+            "warning": {
+                "use_temurin": "No direct download link for OpenJDK {version}; falling back to Eclipse Temurin"
+            }
+        },
+        "manual": {
+            "corretto": "Failed to get the download link.\n\nDownload manually:\n1. Open {url}\n2. Choose Corretto {version}\n3. Download the build for your OS\n4. Put the file in: {dir}",
+            "openjdk": "Unable to get a direct download link.\n\nDownload manually:\n1. Open {url}\n2. Choose JDK {version}\n3. Download the build for your OS\n4. Put the file in: {dir}",
+            "oracle": "An Oracle account is required to download.\n\nSteps:\n1. Open {url}\n2. Sign in to your Oracle account (register first if needed)\n3. Download JDK {version}\n4. Put the file in: {dir}",
+            "other": "Unable to get a download link. Please download JDK {version} from the {vendor} website.",
+            "zulu": "Failed to get the download link.\n\nDownload manually:\n1. Open {url}\n2. Choose Zulu JDK {version}\n3. Download the build for your OS\n4. Put the file in: {dir}"
+        },
+        "status": {
+            "cancelled": "Download cancelled",
+            "success": "Download completed"
+        }
+    },
+    "error": {
+        "admin_rights": {
+            "windows": "Administrator privileges are required to modify system environment variables and create symlinks.",
+            "unix": "sudo privileges are required to modify system environment variables."
+        },
+        "symlink_failed": {
+            "windows": "Failed to create or update the symlink. Run the app as administrator and retry.",
+            "unix": "Failed to create or update the symlink. Please check directory permissions."
+        },
+        "env_var_failed": {
+            "windows": "Failed to set system environment variables.",
+            "unix": "Failed to write {config_file}."
+        },
+        "unknown": "Unknown error",
+        "with_detail": "{base_message}\n\nDetails: {detail}"
     }
 }

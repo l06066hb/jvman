@@ -960,7 +960,8 @@ class DownloadTab(QWidget):
 
                 # 取消下载
                 self.download_thread.cancel()
-            return
+                # 下载线程自行清理，直接返回
+                return
 
             if self.install_thread and self.install_thread.isRunning():
                 self.install_thread.cancel()

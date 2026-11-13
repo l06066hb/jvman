@@ -104,11 +104,13 @@ class PlatformManager:
         return None
 
     def _check_command(self, cmd):
-        """检查命令是否可用"""
+        """检查命令是否可用（以 which 的退出码为准）"""
         try:
-            subprocess.run(["which", cmd], capture_output=True, text=True)
-            return True
-        except:
+            result = subprocess.run(
+                ["which", cmd], capture_output=True, text=True, timeout=5
+            )
+            return result.returncode == 0
+        except (OSError, subprocess.SubprocessError):
             return False
 
     def get_platform_info(self):

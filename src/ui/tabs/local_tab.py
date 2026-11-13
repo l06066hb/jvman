@@ -33,6 +33,13 @@ import platform
 # 初始化i18n管理器
 _ = i18n_manager.get_text
 
+# 软链接相关提示按平台取不同文案
+_SYMLINK_FAILED_KEY = (
+    "error.symlink_failed.windows"
+    if platform_manager.is_windows
+    else "error.symlink_failed.unix"
+)
+
 
 class JDKLoaderThread(QThread):
     """JDK加载线程"""
@@ -1029,7 +1036,7 @@ class LocalTab(QWidget):
         # 验证是否是有效的JDK目录
         is_valid, error_msg = version_utils.check_jdk_validity(jdk_path)
         if not is_valid:
-            QMessageBox.warning(self, _("local.dialog.error"), error_msg)
+            QMessageBox.warning(self, _("local.dialog.error.title"), error_msg)
             return
 
         # 检查是否已经添加过
@@ -1050,7 +1057,7 @@ class LocalTab(QWidget):
             vendor_info = version_utils.get_vendor_info(jdk_path)
             if not vendor_info or not vendor_info["version"]:
                 QMessageBox.warning(
-                    self, _("local.dialog.error"), _("local.dialog.cannot_get_version")
+                    self, _("local.dialog.error.title"), _("local.dialog.cannot_get_version")
                 )
                 return
 
@@ -1092,7 +1099,7 @@ class LocalTab(QWidget):
             logger.error(f"{_('log.error.add_jdk_failed')}: {str(e)}")
             QMessageBox.warning(
                 self,
-                _("local.dialog.error"),
+                _("local.dialog.error.title"),
                 _("local.dialog.add_jdk_failed").format(error=str(e)),
             )
 
@@ -1155,7 +1162,7 @@ class LocalTab(QWidget):
                 )
         else:
             QMessageBox.warning(
-                self, _("local.dialog.error"), _("local.dialog.switch_failed")
+                self, _("local.dialog.error.title"), _("local.dialog.switch_failed")
             )
 
     def remove_jdk(self, jdk_path=None):
@@ -1173,7 +1180,7 @@ class LocalTab(QWidget):
 
             if not jdk_info:
                 QMessageBox.warning(
-                    self, _("local.dialog.error"), _("local.dialog.jdk_not_found")
+                    self, _("local.dialog.error.title"), _("local.dialog.jdk_not_found")
                 )
                 return
 
@@ -1463,7 +1470,7 @@ class LocalTab(QWidget):
                                 # 发送版本变更信号
                                 self.version_changed.emit()
                         except Exception as e:
-                            logger.error(f"{_('local.error.symlink_failed')}: {str(e)}")
+                            logger.error(f"{_(_SYMLINK_FAILED_KEY)}: {str(e)}")
 
                     # 从配置中移除
                     is_mapped = jdk_info.get("type") == "mapped"
@@ -1530,7 +1537,7 @@ class LocalTab(QWidget):
                 subprocess.run(["xdg-open", jdk_path])
 
         except Exception as e:
-            logger.error(f"{_('local.error.open_dir_failed')}: {str(e)}")
+            logger.error(_("local.error.open_dir_failed").format(error=str(e)))
             QMessageBox.warning(
                 self,
                 _("common.error"),
@@ -2172,7 +2179,7 @@ class LocalTab(QWidget):
                             # 发送版本变更信号
                             self.version_changed.emit()
                     except Exception as e:
-                        logger.error(f"{_('local.error.symlink_failed')}: {str(e)}")
+                        logger.error(f"{_(_SYMLINK_FAILED_KEY)}: {str(e)}")
 
                 # 从配置中移除
                 is_mapped = jdk_info.get("type") == "mapped"
@@ -2232,7 +2239,7 @@ class LocalTab(QWidget):
             version = self._get_jdk_version(jdk_path)
             if not version:
                 QMessageBox.warning(
-                    self, _("local.dialog.error"), _("local.dialog.cannot_get_version")
+                    self, _("local.dialog.error.title"), _("local.dialog.cannot_get_version")
                 )
                 return
 
@@ -2255,13 +2262,13 @@ class LocalTab(QWidget):
                 )
             else:
                 QMessageBox.warning(
-                    self, _("local.dialog.error"), _("local.dialog.add_jdk_failed")
+                    self, _("local.dialog.error.title"), _("local.dialog.add_jdk_failed")
                 )
         except Exception as e:
             logger.error(f"{_('log.error.map_jdk_failed')}: {str(e)}")
             QMessageBox.warning(
                 self,
-                _("local.dialog.error"),
+                _("local.dialog.error.title"),
                 _("local.dialog.add_jdk_failed").format(error=str(e)),
             )
 

@@ -1607,7 +1607,7 @@ class JDKDownloader(QObject):
             if os.path.exists(save_path):
                 os.remove(save_path)
             error_msg = str(e)
-            logger.error(_("downloader.error.download_failed").format(error=error_msg))
+            logger.error(_("downloader.error.general").format(error=error_msg))
             return False, _("downloader.error.general").format(error=error_msg), None
 
         finally:

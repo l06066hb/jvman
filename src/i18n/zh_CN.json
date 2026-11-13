@@ -193,7 +193,8 @@
             "load_failed": "加载设置失败：{error}",
             "invalid_path": "路径无效或无法访问：{path}\n请检查以下内容：\n1. 目录是否存在\n2. 是否有足够的访问权限\n3. 路径是否包含特殊字符",
             "create_dir_failed": "创建目录失败：{error}",
-            "permission_denied": "没有足够的权限访问路径：{path}"
+            "permission_denied": "没有足够的权限访问路径：{path}",
+            "backup_failed": "备份环境变量失败"
         }
     },
     "jdk": {
@@ -263,7 +264,9 @@
         "start": "开始",
         "stop": "停止",
         "pause": "暂停",
-        "resume": "继续"
+        "resume": "继续",
+        "complete": "完成",
+        "copy": "复制"
     },
     "install": {
         "confirm": {
@@ -293,7 +296,13 @@
             "zip_corrupted": "ZIP 文件已损坏",
             "invalid_zip": "无效的 ZIP 文件",
             "no_version": "无法获取版本信息",
-            "add_failed": "添加 JDK 到配置失败"
+            "add_failed": "添加 JDK 到配置失败",
+            "empty_archive": "安装包为空",
+            "empty_file": "下载的文件为空",
+            "empty_zip": "压缩包内没有文件",
+            "invalid_archive": "压缩包已损坏",
+            "invalid_jdk_structure": "目录结构不是有效的 JDK",
+            "unsupported_format": "不支持的文件格式"
         },
         "time": {
             "seconds": "{seconds}秒"
@@ -344,6 +353,13 @@
                 "manual": "手动下载",
                 "cancel": "取消",
                 "complete": "完成"
+            },
+            "error": {
+                "cancel_failed": "取消下载失败：{error}"
+            },
+            "phase": {
+                "downloading": "正在下载",
+                "installing": "正在安装"
             }
         },
         "phase": {
@@ -457,7 +473,9 @@
             "path_not_writable": "目录没有写入权限: {path}",
             "create_dir_failed": "创建目录失败: {error}",
             "remove_existing_failed": "删除已存在的文件失败: {error}",
-            "already_exists": "JDK {vendor} {version} 已经安装在：\n{path}\n\n请使用现有安装或先删除它。"
+            "already_exists": "JDK {vendor} {version} 已经安装在：\n{path}\n\n请使用现有安装或先删除它。",
+            "invalid_format": "下载的文件格式不受支持",
+            "verify_failed": "下载文件校验失败，请重新下载"
         },
         "manual": {
             "oracle": "需要登录 Oracle 账号。\n\n请按以下步骤操作：\n1. 访问 {url}\n2. 登录 Oracle 账号（如果没有请先注册）\n3. 下载 JDK {version}\n4. 将下载的文件放到目录：{dir}",
@@ -482,7 +500,8 @@
                 "success": "安装成功",
                 "failed": "安装失败",
                 "cancelled": "安装已取消"
-            }
+            },
+            "failed": "下载失败"
         },
         "detail": {
             "download": {
@@ -524,7 +543,8 @@
                 "tsinghua": "清华大学镜像",
                 "azure_cn": "Azure中国镜像"
             }
-        }
+        },
+        "success": "下载成功"
     },
     "version": {
         "badge": {
@@ -605,7 +625,9 @@
         "not_set": "未设置",
         "vendor": {
             "unknown": "未知"
-        }
+        },
+        "format_error": "获取格式化版本文本失败：{error}",
+        "format_simple": "JDK {version}"
     },
     "log": {
         "debug": {
@@ -615,8 +637,7 @@
             "refresh_complete": "本地管理标签页刷新完成",
             "auto_update_disabled": "自动更新检查已禁用",
             "check_interval_not_reached": "距离上次检查时间不足{hours}小时",
-            "refreshing_local": "正在刷新本地管理标签页",
-            "refresh_complete": "本地管理标签页刷新完成"
+            "cleanup_success": "已清理文件：{file}"
         },
         "error": {
             "fetch_failed": "获取版本列表失败：{error}",
@@ -635,7 +656,18 @@
             "check_update_failed": "检查更新状态时发生错误: {error}",
             "get_system_version_failed": "获取系统Java版本失败",
             "update_version_failed": "更新当前版本失败",
-            "check_version_failed": "检查版本失败"
+            "check_version_failed": "检查版本失败",
+            "add_jdk_failed": "添加 JDK 失败",
+            "check_jdk_failed": "检查 JDK 失败",
+            "compare_version_failed": "比较版本失败：{error}",
+            "get_update_path_failed": "获取更新保存路径失败：{error}",
+            "get_vendor_info_failed": "获取发行商信息失败",
+            "get_version_failed": "获取 JDK 版本信息失败",
+            "map_jdk_failed": "映射 JDK 失败",
+            "process_failed": "执行命令失败",
+            "process_timeout": "执行命令超时",
+            "run_java_cmd_failed": "执行 java 命令失败",
+            "update_dir_permission": "更新目录没有写入权限：{error}"
         },
         "warning": {
             "invalid_check_time": "上次检查时间格式无效，将重新检查"
@@ -653,7 +685,9 @@
             "not_installed": "环境变量版本: 未安装",
             "unknown": "未知",
             "invalid_path": "无效的 Java 路径",
-            "no_executable": "Java 可执行文件未找到"
+            "no_executable": "Java 可执行文件未找到",
+            "command_failed": "无法执行 java -version",
+            "parse_failed": "无法解析 java -version 输出"
         },
         "jdk": {
             "type": {
@@ -706,7 +740,7 @@
             "add_jdk_failed": "添加JDK失败: {error}",
             "select_version_first": "请先选择要切换的JDK版本",
             "version_switched": "已切换到 JDK {version}",
-            "switch_failed": "切换JDK版本失败",
+            "switch_failed": "切换 JDK 版本失败",
             "jdk_not_found": "未找到指定的JDK信息",
             "delete": {
                 "title": "删除 JDK",
@@ -729,7 +763,10 @@
                 "ok": "确定"
             },
             "error": {
-                "delete_failed": "删除失败: {error}"
+                "delete_failed": "删除失败: {error}",
+                "refresh_failed": "刷新列表失败",
+                "remove_failed": "删除 JDK 失败",
+                "title": "错误"
             },
             "switch": {
                 "title": "切换成功",
@@ -744,18 +781,23 @@
         },
         "error": {
             "symlink_failed": "取消软链接失败: {error}",
-            "open_dir_failed": "打开目录失败: {error}",
+            "open_dir_failed": "打开目录失败：{error}",
             "admin_rights": {
                 "windows": "需要管理员权限执行此操作，请以管理员身份运行程序。",
                 "unix": "需要管理员权限执行此操作，请输入密码授权。"
-            }
+            },
+            "invalid_jdk_path": "JDK 路径无效",
+            "invalid_jdk_version": "无法解析 JDK 版本"
         },
         "vendor": {
             "unknown": "未知"
         },
         "list": {
             "empty": "未找到 JDK，请先下载或导入 JDK。"
-        }
+        },
+        "delete_confirm": "确定要删除 {vendor} JDK {version} 吗？",
+        "delete_path_confirm": "确定要删除以下 JDK 吗？\n\n版本：{vendor} JDK {version}\n路径：{path}\n\n此操作将删除该目录下的所有文件且不可恢复！",
+        "delete_title": "删除 JDK"
     },
     "help": {
         "navigation": {
@@ -837,14 +879,15 @@
         }
     },
     "dialog": {
-        "error": {
-            "title": "错误"
-        },
         "close": {
             "title": "关闭确认",
-            "message": "确定要关闭吗？当前操作将被取消。",
-            "confirm": "确定",
-            "cancel": "取消"
+            "message": "是否最小化到系统托盘继续运行？",
+            "minimize": "最小化",
+            "exit": "退出程序",
+            "remember": "记住我的选择"
+        },
+        "error": {
+            "title": "错误"
         }
     },
     "update": {
@@ -866,7 +909,13 @@
             "invalid_release_json": "发布信息格式无效",
             "process_release_failed": "处理发布信息失败：{error}",
             "no_release_json": "无法获取 release.json（HTTP {status}），继续更新流程",
-            "get_release_json_failed": "获取 release.json 失败：{error}，继续更新流程"
+            "get_release_json_failed": "获取 release.json 失败：{error}，继续更新流程",
+            "cancelled": "下载已取消",
+            "connection": "网络连接失败",
+            "general": "更新失败：{error}",
+            "incomplete": "下载的文件不完整",
+            "install_failed": "安装更新失败：{error}",
+            "unknown": "未知的更新错误：{error}"
         },
         "changes": {
             "no_details": "暂无更新说明",
@@ -1082,7 +1131,7 @@
     },
     "downloader": {
         "error": {
-            "unsupported_vendor": "不支持的 JDK 发行商: {vendor}",
+            "unsupported_vendor": "不支持的 JDK 发行商：{vendor}",
             "no_version": "未指定版本",
             "no_url": "无法获取下载链接",
             "parse_failed": "解析版本信息失败: {error}",
@@ -1094,13 +1143,13 @@
             "oracle_auth": "需要登录 Oracle 账号才能下载。\n\n请按以下步骤操作：\n1. 访问 {url}\n2. 登录 Oracle 账号（如果没有请先注册）\n3. 下载 JDK {version}\n4. 将下载的文件放到目录：{dir}",
             "access_denied": "访问下载链接被拒绝（HTTP 403）。请尝试手动下载或稍后重试。\n下载链接：{url}",
             "invalid_url": "下载链接无效（HTTP {status}）。请尝试手动下载或稍后重试。\n下载链接：{url}",
-            "download_failed": "下载失败（HTTP {status}）。请尝试手动下载或稍后重试。\n下载链接：{url}",
+            "download_failed": "下载失败（HTTP {status}）。请尝试手动下载或稍后重试。",
             "no_size": "无法获取文件大小信息。请尝试手动下载：\n{url}",
-            "cleanup_failed": "清理下载文件失败: {error}",
-            "incomplete": "下载的文件不完整。\n\n请尝试以下方法：\n1. 检查网络连接\n2. 使用手动下载：{url}\n3. 将下载的文件放到目录：{dir}",
-            "timeout": "下载超时。\n\n请尝试以下方法：\n1. 检查网络连接\n2. 使用手动下载：{url}\n3. 将下载的文件放到目录：{dir}",
-            "connection": "网络连接错误。\n\n请尝试以下方法：\n1. 检查网络连接\n2. 检查代理设置\n3. 使用手动下载：{url}\n4. 将下载的文件放到目录：{dir}",
-            "general": "下载过程中出错: {error}\n\n请尝试手动下载：\n{url}",
+            "cleanup_failed": "清理下载文件失败：{error}",
+            "incomplete": "下载的文件不完整，请重新下载。",
+            "timeout": "下载超时。\n\n请尝试以下方法：\n1. 检查网络连接\n2. 使用手动下载：{url}",
+            "connection": "网络连接错误。\n\n请尝试以下方法：\n1. 检查网络连接\n2. 检查代理设置\n3. 使用手动下载：{url}",
+            "general": "下载过程中出错：{error}",
             "manual_required": "下载失败: {error}\n\n请尝试手动下载对应版本的JDK。",
             "fetch_failed": "获取版本列表失败：{error}",
             "info_failed": "获取版本信息失败：{error}",
@@ -1108,7 +1157,12 @@
             "fetch_zulu_failed": "获取 Zulu 版本列表失败：{error}",
             "check_link_failed": "检查 OpenJDK {version} 版本下载链接失败：{error}",
             "async_update_failed": "异步更新版本列表失败：{error}",
-            "cleanup_thread_failed": "清理线程失败：{error}"
+            "cleanup_thread_failed": "清理线程失败：{error}",
+            "create_dir_failed": "创建目录失败：{error}",
+            "fetch_microsoft_failed": "获取 Microsoft JDK 版本列表失败：{error}",
+            "path_not_dir": "目标路径不是目录：{path}",
+            "path_not_writable": "目标路径不可写：{path}",
+            "remove_existing_failed": "无法删除已存在的文件：{error}"
         },
         "manual": {
             "oracle": "需要登录 Oracle 账号才能下载。\n\n请按以下步骤操作：\n1. 访问 {url}\n2. 登录 Oracle 账号（如果没有请先注册）\n3. 下载 JDK {version}\n4. 将下载的文件放到目录：{dir}",
@@ -1251,7 +1305,8 @@
                 "lts": "微软构建的 OpenJDK，提供企业级支持和云端优化",
                 "sts": "非长期支持版本，建议仅用于测试和开发环境"
             }
-        }
+        },
+        "unknown": "未知"
     },
     "menu": {
         "help": "帮助",
@@ -1267,15 +1322,6 @@
         "title": "关于 JDK 版本管理工具",
         "description": "一个简单易用的 JDK 版本管理工具，支持在线下载和本地管理。",
         "copyright": "© 2024 JDK Version Manager. 保留所有权利。"
-    },
-    "dialog": {
-        "close": {
-            "title": "关闭确认",
-            "message": "是否最小化到系统托盘继续运行？",
-            "minimize": "最小化",
-            "exit": "退出程序",
-            "remember": "记住我的选择"
-        }
     },
     "backup": {
         "error": {
@@ -1335,5 +1381,21 @@
                 "quit": "退出"
             }
         }
+    },
+    "error": {
+        "admin_rights": {
+            "windows": "需要管理员权限才能修改系统环境变量和创建符号链接。",
+            "unix": "需要 sudo 权限才能修改系统环境变量。"
+        },
+        "symlink_failed": {
+            "windows": "创建或更新软链接失败，请以管理员身份运行后重试。",
+            "unix": "创建或更新软链接失败，请检查目录权限。"
+        },
+        "env_var_failed": {
+            "windows": "设置系统环境变量失败。",
+            "unix": "写入 {config_file} 失败。"
+        },
+        "unknown": "未知错误",
+        "with_detail": "{base_message}\n\n详细信息：{detail}"
     }
 }
