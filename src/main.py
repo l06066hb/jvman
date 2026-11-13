@@ -259,23 +259,24 @@ def run_as_admin():
 
 
 def install_exception_hook():
-    """安装全局异常钩子。
+    """安装全局异常钩子，让 Qt 回调异常留下可定位的堆栈。
 
-    PyQt6 默认会把 Qt 事件回调（showEvent / 槽函数）中未捕获的异常交给
-    qFatal()，进程直接退出且不显示任何提示，用户看到的就是"闪退"。
-    这里统一记录堆栈并给出提示，避免任何异常静默终止程序。
+    PyQt6 会把 Qt 事件回调（showEvent / 槽函数）中未捕获的异常交给
+    qFatal()：默认不打印完整堆栈，用户看到的就是无声的"闪退"。
+    注意 sys.excepthook 只是被"通知"，Qt 随后仍会终止进程，所以它不能
+    用来阻止崩溃，真正的修复必须在具体回调里捕获异常（见 settings_tab）。
     """
 
     def hook(exc_type, exc_value, exc_tb):
+        # 这里绝不能弹模态对话框：offscreen / CI / 打包环境下会卡在嵌套
+        # 事件循环里，而且进程最后依然会退出，只会让"闪退"变成"卡死"。
         try:
             detail = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
             logger.error(f"Unhandled exception:\n{detail}")
         except Exception:
             pass
         try:
-            show_error_message(
-                f"发生未处理的错误：{exc_value}\n\n详细信息已写入日志文件。"
-            )
+            sys.__excepthook__(exc_type, exc_value, exc_tb)
         except Exception:
             pass
 

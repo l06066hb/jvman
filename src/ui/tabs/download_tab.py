@@ -590,6 +590,18 @@ class DownloadTab(QWidget):
         # 连接语言切换信号
         i18n_manager.language_changed.connect(self._update_texts)
 
+        # 后台线程在 JDKDownloader() 构造时就启动了，可能在 connect 之前结束。
+        # 事件循环启动后补发一次结果，避免离线时界面永远停在「正在检查」。
+        QTimer.singleShot(0, self._replay_last_version_update)
+
+    def _replay_last_version_update(self):
+        """补发在信号连接之前就完成的同步结果。"""
+        if self._version_status_key != "checking":
+            return
+        payload = self.downloader.replay_last_update()
+        if payload:
+            self.on_versions_updated(payload)
+
     def _update_texts(self):
         """更新界面文本"""
         # 更新选择区域组标题
@@ -730,9 +742,8 @@ class DownloadTab(QWidget):
         # 版本清单来源提示（在线同步 / 离线兜底 / 检查中）
         self.version_source_label = QLabel("")
         self.version_source_label.setObjectName("version_source_label")
-        self.version_source_label.setStyleSheet(
-            "font-size: 11px; color: #888888;"
-        )
+        # 只设字号，颜色继承控件调色板，浅色/深色主题下都可读
+        self.version_source_label.setStyleSheet("font-size: 11px;")
         version_layout.addWidget(self.version_source_label)
 
         # 刷新和下载按钮容器
@@ -1726,10 +1737,17 @@ class DownloadTab(QWidget):
         self.version_combo.clear()
         for version in versions:
             self.version_combo.addItem(f"JDK {version}", version)
+        empty = self.version_combo.count() == 0
+        if empty:
+            # 占位项不要触发 on_version_changed：否则离线时会把「暂无可用版本」
+            # 当成版本号去查详情，白白发起一次网络请求。
+            self.version_combo.addItem(_("download.error.no_version_info"))
+            self.version_combo.setCurrentIndex(0)
         self.version_combo.blockSignals(False)
 
-        if self.version_combo.count() == 0:
-            self.version_combo.addItem(_("download.error.no_version_info"))
+        if empty:
+            if hasattr(self, "version_info_label"):
+                self.version_info_label.setText("")
             return
         if current:
             index = self.version_combo.findData(current)
@@ -1748,7 +1766,17 @@ class DownloadTab(QWidget):
         self.refresh_button.setEnabled(False)
         self.refresh_button.setText(_("common.loading"))
         self._set_version_status("checking")
-        self.downloader.refresh_versions_from_upstream()
+        started = self.downloader.refresh_versions_from_upstream()
+        if not started:
+            # 已有同步在跑，等它的结果信号更新状态即可，按钮不必跟着禁用
+            self._restore_refresh_button()
+        # 兜底：即使同步线程异常退出、没发出信号，按钮也不能一直禁用
+        QTimer.singleShot(10000, self._restore_refresh_button)
+
+    def _restore_refresh_button(self):
+        """恢复刷新按钮（幂等）"""
+        self.refresh_button.setEnabled(True)
+        self.refresh_button.setText(_("download.button.refresh"))
 
     def on_versions_updated(self, payload):
         """上游同步完成后自动重绘——版本列表随上游发布自动更新的关键"""
@@ -1772,8 +1800,7 @@ class DownloadTab(QWidget):
             logger.error(f"应用上游版本清单失败: {str(e)}")
             self._set_version_status("offline")
         finally:
-            self.refresh_button.setEnabled(True)
-            self.refresh_button.setText(_("download.button.refresh"))
+            self._restore_refresh_button()
 
     def _update_versions_async(self, vendor):
         """读取当前清单并渲染；真正的网络同步由 versions_updated 信号负责"""

@@ -40,11 +40,10 @@ class VersionUpdateThread(QThread):
             logger.error(_("log.error.fetch_failed").format(error=str(e)))
             payload = self.downloader._mark_offline()
 
-        # 无论在线还是离线都要通知界面，避免 UI 停留在启动瞬间的旧清单
-        try:
-            self.downloader.versions_updated.emit(payload)
-        except Exception as e:
-            logger.error(f"发送版本清单更新信号失败: {str(e)}")
+        # 无论在线还是离线都要通知界面，避免 UI 停留在启动瞬间的旧清单。
+        # 结果同时保存在 downloader 上：线程可能在 UI connect 之前就结束，
+        # 那种情况下由 DownloadTab 主动 replay 补发，避免信号永久丢失。
+        self.downloader._publish_versions(payload)
 
 
 class JDKDownloader(QObject):
@@ -154,8 +153,15 @@ class JDKDownloader(QObject):
                     _versions.append(_new)
             _versions.sort(key=int, reverse=True)
 
+        # 运行平台（只在此处取一次，供显示字段与 Adoptium API 参数复用）
+        from .platform_manager import platform_manager
+
+        self._runtime_os = platform_manager.system  # Windows / Linux / Darwin
+        self._runtime_arch = platform_manager.get_arch()  # x64 / aarch64 / ...
+
         # 版本清单状态（后台线程写、UI 线程读，统一加锁）
         self._versions_lock = threading.Lock()
+        self._last_update_payload = None
         self.version_source = "builtin"  # api | builtin
         self.lts_versions = {"8", "11", "17", "21", "25"}
         self.released_versions = {
@@ -223,28 +229,52 @@ class JDKDownloader(QObject):
         self._async_update_versions()
 
     def _async_update_versions(self):
-        """异步更新版本列表"""
-        try:
-            # 如果存在旧的更新线程，先停止它
-            if self.update_thread and self.update_thread.isRunning():
-                self.update_thread.quit()
-                self.update_thread.wait()
+        """启动一次上游同步，返回是否真的启动了新线程。
 
-            # 创建并启动新的更新线程
+        旧实现会对正在跑的线程调用 quit() + wait()，但 run() 阻塞在
+        requests.get 上、并不运行 Qt 事件循环，wait() 会把调用方（UI 线程）
+        卡住数秒。这里改为「已有同步在跑就复用结果」，绝不阻塞调用方。
+        """
+        try:
+            if self.update_thread and self.update_thread.isRunning():
+                logger.debug("版本清单同步仍在进行，复用本次结果")
+                return False
             self.update_thread = VersionUpdateThread(self)
             self.update_thread.start()
+            return True
         except Exception as e:
             logger.error(
                 _("downloader.log.error.async_update_failed").format(error=str(e))
             )
+            return False
+
+    def _publish_versions(self, payload):
+        """保存并广播一次同步结果（结果可供迟到的订阅者补发）。"""
+        with self._versions_lock:
+            self._last_update_payload = payload
+        try:
+            self.versions_updated.emit(payload)
+        except Exception as e:
+            logger.error(f"发送版本清单更新信号失败: {str(e)}")
+
+    def replay_last_update(self):
+        """返回最后一次同步结果的副本，供 UI 在 connect 之后补发。
+
+        构造 JDKDownloader 时后台线程就已经启动；若网络瞬时失败，线程可能
+        在 DownloadTab 连接信号前就完成，emit 会无人接收。UI 连接后调用一次
+        本方法即可补齐，避免界面永远停在「正在检查最新版本」。
+        """
+        with self._versions_lock:
+            payload = self._last_update_payload
+            return dict(payload) if payload else None
 
     def __del__(self):
         """析构函数"""
         try:
-            # 确保线程正确退出
+            # 有限等待：网络超时后线程会自行结束，退出程序时不能无限阻塞
             if self.update_thread and self.update_thread.isRunning():
-                self.update_thread.quit()
-                self.update_thread.wait()
+                self.update_thread.requestInterruption()
+                self.update_thread.wait(6000)
         except Exception as e:
             logger.error(
                 _("downloader.log.error.cleanup_thread_failed").format(error=str(e))
@@ -264,6 +294,9 @@ class JDKDownloader(QObject):
                 logger.warning(f"上游版本清单返回 HTTP {response.status_code}")
                 return None
             data = response.json()
+            if not isinstance(data, dict):
+                logger.warning(f"上游版本清单格式异常: {type(data).__name__}")
+                return None
             releases = data.get("available_releases")
             if not isinstance(releases, list) or not releases:
                 return None
@@ -358,8 +391,25 @@ class JDKDownloader(QObject):
         return self.version_source
 
     def refresh_versions_from_upstream(self):
-        """手动刷新：重新拉取上游清单，完成后发 versions_updated 信号。"""
-        self._async_update_versions()
+        """手动刷新：重新拉取上游清单，完成后发 versions_updated 信号。
+
+        返回是否启动了新线程；若上一次同步尚未结束则返回 False，调用方
+        应等待那次同步的结果信号，不要重复禁用刷新按钮。
+        """
+        return self._async_update_versions()
+
+    def _get_adoptium_os_name(self):
+        """Adoptium API 的 os 枚举。
+
+        注意与下载文件名里的标识不同：文件名用 ``macos``，而
+        /v3/assets/latest 的 os 参数只接受 ``mac``，传 macos 会返回 404，
+        导致 macOS 上所有新版本都解析不到下载链接。
+        """
+        if self._runtime_os == "Windows":
+            return "windows"
+        if self._runtime_os == "Darwin":
+            return "mac"
+        return "linux"
 
     def get_available_versions(self, vendor):
         """获取指定发行版可用的 JDK 版本列表（返回副本，避免外部修改内部状态）。"""
@@ -532,7 +582,12 @@ class JDKDownloader(QObject):
                             response = requests.get(ga_url, timeout=5)
                             if response.status_code == 200:
                                 # 检查是否存在该版本的 GA 发布
-                                pattern = f'jdk{version}[^"]*?/GPL/openjdk-{version}[^"]*?windows-x64_bin\.(?:zip|tar\.gz)'
+                                # 不能写死 windows-x64：macOS / Linux / ARM 上会永远匹配不到，
+                                # 把已发布版本误判成需要 Temurin 回退。
+                                pattern = (
+                                    f'jdk{version}[^"]*?/GPL/openjdk-{version}[^"]*?'
+                                    r'(?:windows|linux|macos)-(?:x64|aarch64|x86)_bin\.(?:zip|tar\.gz)'
+                                )
                                 if not re.search(pattern, response.text, re.I):
                                     # 如果既不是 EA 也找不到 GA 版本，尝试使用 Temurin
                                     temurin_url = f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot"
@@ -551,8 +606,8 @@ class JDKDownloader(QObject):
                     "release_date", _("version.info.unknown_release_date")
                 ),
                 "jvm_impl": "HotSpot",
-                "arch": "x86_64",
-                "os": "Windows",
+                "arch": self._runtime_arch,
+                "os": self._runtime_os,
                 "features": [],
                 "release_notes": "",
                 "support_policy": "",
@@ -980,7 +1035,7 @@ class JDKDownloader(QObject):
                         params = {
                             "architecture": arch,
                             "image_type": "jdk",
-                            "os": os_name,
+                            "os": self._get_adoptium_os_name(),
                             "vendor": "eclipse",
                             "page_size": 1,
                         }
@@ -1034,7 +1089,7 @@ class JDKDownloader(QObject):
                         params = {
                             "architecture": arch,
                             "image_type": "jdk",
-                            "os": os_name,
+                            "os": self._get_adoptium_os_name(),
                             "vendor": "eclipse",
                             "page_size": 1,
                         }
@@ -1214,32 +1269,30 @@ class JDKDownloader(QObject):
     def _get_temurin_download_url(self, version):
         """按版本号从 Adoptium API 动态解析下载链接，新增版本无需维护映射表。"""
         try:
-            from .platform_manager import platform_manager
-
-            if platform_manager.is_windows:
-                os_name = "windows"
-            elif platform_manager.is_macos:
-                os_name = "macos"
-            else:
-                os_name = "linux"
-
+            api_os = self._get_adoptium_os_name()
             response = requests.get(
                 f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot",
                 params={
-                    "architecture": platform_manager.get_arch(),
+                    "architecture": self._runtime_arch,
                     "image_type": "jdk",
-                    "os": os_name,
+                    "os": api_os,
                     "vendor": "eclipse",
                     "page_size": 1,
                 },
                 timeout=5,
             )
             if response.status_code != 200:
+                logger.warning(
+                    f"上游未提供 JDK {version} 的 {api_os}/{self._runtime_arch} 构建：HTTP {response.status_code}"
+                )
                 return None
             data = response.json()
             if isinstance(data, list) and data:
                 link = data[0].get("binary", {}).get("package", {}).get("link")
                 return link or None
+            logger.warning(
+                f"上游未提供 JDK {version} 的 {api_os}/{self._runtime_arch} 构建包"
+            )
         except Exception as e:
             logger.warning(f"动态解析 JDK {version} 下载链接失败: {str(e)}")
         return None
