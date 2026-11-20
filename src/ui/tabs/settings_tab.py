@@ -1497,9 +1497,7 @@ class SettingsTab(QWidget):
         self.language_combo.currentTextChanged.connect(self.on_language_changed)
 
         # 连接自动启动复选框信号
-        self.auto_start_checkbox.stateChanged.connect(
-            lambda state: self.config.set_auto_start(state == Qt.CheckState.Checked)
-        )
+        self.auto_start_checkbox.stateChanged.connect(self.on_auto_start_changed)
 
         # 连接自动更新复选框信号
         self.auto_update_checkbox.stateChanged.connect(self.on_auto_update_changed)
@@ -2131,6 +2129,25 @@ class SettingsTab(QWidget):
         except Exception as e:
             logger.error(f"Language switch failed: {str(e)}")
             QMessageBox.warning(self, "Error", f"Failed to switch language: {str(e)}")
+
+    def on_auto_start_changed(self, state):
+        """处理开机自启动开关
+
+        写注册表可能因权限或安全软件失败，失败时把勾选状态还原，
+        否则界面显示已启用、实际重启并不会启动。
+        """
+        enabled = state == Qt.CheckState.Checked
+        if self.config.set_auto_start(enabled):
+            return
+
+        self.auto_start_checkbox.blockSignals(True)
+        self.auto_start_checkbox.setChecked(not enabled)
+        self.auto_start_checkbox.blockSignals(False)
+        QMessageBox.warning(
+            self,
+            _("settings.error.title"),
+            _("settings.messages.auto_start_failed"),
+        )
 
     def on_auto_update_changed(self, state):
         """处理自动更新设置变更"""

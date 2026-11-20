@@ -1,5 +1,6 @@
 import os
 import json
+import time
 from loguru import logger
 import sys
 import re
@@ -8,6 +9,11 @@ import platform
 # Windows 特定的导入
 if platform.system() == "Windows":
     import winreg
+
+# 自启动注册表值名。早期版本写入用的是 "JDK Version Manager"，
+# 读取却查 "JVMan"，导致状态永远显示为未启用。
+AUTO_START_VALUE_NAME = "JVMan"
+AUTO_START_LEGACY_VALUE_NAMES = ("JDK Version Manager",)
 
 
 class ConfigManager:
@@ -97,19 +103,47 @@ class ConfigManager:
                 self._create_default_user_config()
         except Exception as e:
             logger.error(f"加载用户配置失败: {str(e)}")
+            # 先保留损坏的原文件再写默认配置，否则用户数据没有任何恢复机会
+            self._backup_broken_config()
             # 配置文件损坏视为准首次启动，引导用户重新选择语言等设置
             self.first_launch = True
             self._create_default_user_config()
 
+    def _backup_broken_config(self):
+        """把无法解析的配置文件改名保留"""
+        try:
+            if not os.path.exists(self.user_config_file):
+                return
+            backup_file = f"{self.user_config_file}.broken-{int(time.time())}"
+            os.replace(self.user_config_file, backup_file)
+            logger.warning(f"配置文件无法解析，已备份为: {backup_file}")
+        except Exception as e:
+            logger.error(f"备份损坏的配置文件失败: {str(e)}")
+
     def save(self):
-        """保存用户配置"""
+        """保存用户配置
+
+        先写临时文件再原子替换。直接覆盖写时，如果进程在写入过程中退出，
+        配置文件会变成半截 JSON，下次启动就会被当成损坏配置清空。
+        """
+        temp_file = f"{self.user_config_file}.tmp"
         try:
             os.makedirs(os.path.dirname(self.user_config_file), exist_ok=True)
-            with open(self.user_config_file, "w", encoding="utf-8") as f:
+            with open(temp_file, "w", encoding="utf-8") as f:
                 json.dump(self.user_config, f, indent=4, ensure_ascii=False)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(temp_file, self.user_config_file)
             logger.debug(f"用户配置保存成功: {self.user_config_file}")
+            return True
         except Exception as e:
             logger.error(f"保存用户配置失败: {str(e)}")
+            try:
+                if os.path.exists(temp_file):
+                    os.remove(temp_file)
+            except OSError:
+                pass
+            return False
 
     def get(self, key, default=None):
         """获取配置项
@@ -232,6 +266,19 @@ class ConfigManager:
         self.save()
         return True
 
+    def find_downloaded_duplicate(self, vendor, version, arch=""):
+        """查找同发行商、同版本、同架构的已下载记录
+
+        架构任一侧缺失时不参与比较，避免旧记录（没有 arch 字段）漏判。
+        """
+        for jdk in self.get("downloaded_jdks", []):
+            if jdk.get("vendor") != vendor or jdk.get("version") != version:
+                continue
+            if arch and jdk.get("arch") and jdk.get("arch") != arch:
+                continue
+            return jdk
+        return None
+
     def add_downloaded_jdk(self, jdk_info):
         """添加下载的JDK"""
         try:
@@ -275,21 +322,12 @@ class ConfigManager:
             # 检查是否已存在相同版本和发行商的JDK
             vendor = jdk_info.get("vendor", "")
             arch = jdk_info.get("arch", "")
-            for existing_jdk in downloaded_jdks:
-                if (
-                    existing_jdk.get("vendor") == vendor
-                    and existing_jdk.get("version") == version
-                    and existing_jdk.get("arch") == arch
-                ):
-                    # 如果存在，返回错误信息
-                    display_name = existing_jdk.get(
-                        "display_name", f"{vendor} JDK {version}"
-                    )
-                    return False, _("download.error.already_exists").format(
-                        vendor=vendor,
-                        version=version,
-                        path=os.path.abspath(existing_jdk["path"]),
-                    )
+            duplicate = self.find_downloaded_duplicate(vendor, version, arch)
+            if duplicate:
+                logger.warning(
+                    f"JDK {vendor} {version} 已存在，跳过添加: {duplicate.get('path')}"
+                )
+                return False
 
             # 如果没有 display_name，生成一个
             if "display_name" not in jdk_info:
@@ -393,35 +431,56 @@ class ConfigManager:
             logger.error(f"获取当前JDK失败: {str(e)}")
             return None
 
+    def _get_autostart_command(self):
+        """开机启动命令
+
+        打包后直接指向 exe（sys.executable 就是安装目录下的 jvman.exe，
+        按 __file__ 推算会多出一层 bin）；路径加引号，避免装在 Program Files
+        下被空格截断。开发环境用 pythonw 跑入口脚本。
+        """
+        if getattr(sys, "frozen", False):
+            return f'"{sys.executable}"'
+
+        entry = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "src",
+            "main.py",
+        )
+        python = sys.executable
+        pythonw = os.path.join(os.path.dirname(python), "pythonw.exe")
+        if os.path.exists(pythonw):
+            python = pythonw
+        return f'"{python}" "{entry}"'
+
     def set_auto_start(self, enabled):
         """设置自启动状态"""
         try:
             if platform.system() == "Windows":
                 key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
-                app_name = "JDK Version Manager"
-                exe_path = os.path.abspath(
-                    os.path.join(
-                        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-                        "jvman.exe",
-                    )
-                )
+                command = self._get_autostart_command()
 
-                # 打开注册表项
-                key = winreg.OpenKey(
+                with winreg.OpenKey(
                     winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE
-                )
-
-                if enabled:
-                    # 添加自启动项
-                    winreg.SetValueEx(key, app_name, 0, winreg.REG_SZ, exe_path)
-                else:
-                    try:
-                        # 删除自启动项
-                        winreg.DeleteValue(key, app_name)
-                    except WindowsError:
-                        pass  # 如果键不存在，忽略错误
-
-                winreg.CloseKey(key)
+                ) as key:
+                    if enabled:
+                        winreg.SetValueEx(
+                            key, AUTO_START_VALUE_NAME, 0, winreg.REG_SZ, command
+                        )
+                        # 清掉旧版本留下的值名，避免同一程序两条自启动
+                        for legacy_name in AUTO_START_LEGACY_VALUE_NAMES:
+                            try:
+                                winreg.DeleteValue(key, legacy_name)
+                            except FileNotFoundError:
+                                pass
+                    else:
+                        for value_name in (
+                            AUTO_START_VALUE_NAME,
+                            *AUTO_START_LEGACY_VALUE_NAMES,
+                        ):
+                            try:
+                                winreg.DeleteValue(key, value_name)
+                            except FileNotFoundError:
+                                pass
             else:
                 # Unix 系统（Mac/Linux）的自启动设置
                 user_home = os.path.expanduser("~")
@@ -432,14 +491,7 @@ class ConfigManager:
                     # 创建自启动目录
                     os.makedirs(autostart_dir, exist_ok=True)
 
-                    # 获取可执行文件路径
-                    if getattr(sys, "frozen", False):
-                        exe_path = sys.executable
-                    else:
-                        exe_path = os.path.join(
-                            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
-                            "jvman",
-                        )
+                    exe_path = self._get_autostart_command()
 
                     # 创建 .desktop 文件
                     with open(desktop_file, "w") as f:
@@ -456,6 +508,7 @@ Categories=Development;
                         os.remove(desktop_file)
 
             self.set("auto_start", enabled)
+            self.save()
             return True
         except Exception as e:
             logger.error(f"设置自启动失败: {str(e)}")
@@ -465,20 +518,23 @@ Categories=Development;
         """获取自启动状态"""
         if platform.system() == "Windows":
             try:
-                key = winreg.OpenKey(
+                with winreg.OpenKey(
                     winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Run",
                     0,
                     winreg.KEY_READ,
-                )
-                try:
-                    value, _reg_type = winreg.QueryValueEx(key, "JVMan")
-                    return True
-                except WindowsError:
+                ) as key:
+                    for value_name in (
+                        AUTO_START_VALUE_NAME,
+                        *AUTO_START_LEGACY_VALUE_NAMES,
+                    ):
+                        try:
+                            winreg.QueryValueEx(key, value_name)
+                            return True
+                        except FileNotFoundError:
+                            continue
                     return False
-                finally:
-                    winreg.CloseKey(key)
-            except WindowsError:
+            except OSError:
                 return False
         else:
             # 在 Linux/macOS 上检查自启动配置

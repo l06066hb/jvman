@@ -1374,6 +1374,17 @@ class DownloadTab(QWidget):
                 logger.debug(_("log.debug.adding_jdk").format(info=jdk_info))
                 # 确保添加到配置成功
                 if not self.config.add_downloaded_jdk(jdk_info):
+                    duplicate = self.config.find_downloaded_duplicate(
+                        vendor, self.current_version
+                    )
+                    if duplicate:
+                        raise Exception(
+                            _("download.error.already_exists").format(
+                                vendor=vendor,
+                                version=self.current_version,
+                                path=os.path.abspath(duplicate["path"]),
+                            )
+                        )
                     raise Exception(_("install.error.add_failed"))
 
                 # 强制保存配置

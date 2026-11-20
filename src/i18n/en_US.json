@@ -192,7 +192,8 @@
             "update_check_failed": "Update check failed, please check your network connection and try again",
             "reset_confirm": "Are you sure you want to reset to default settings? Current settings will be overwritten.",
             "reset_success": "Successfully reset to default settings",
-            "reset_failed": "Failed to reset settings: {error}"
+            "reset_failed": "Failed to reset settings: {error}",
+            "auto_start_failed": "Failed to enable auto-start. Check system permissions and try again."
         }
     },
     "jdk": {

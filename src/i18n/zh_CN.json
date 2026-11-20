@@ -185,7 +185,8 @@
             "update_check_failed": "检查更新失败，请检查网络连接后重试",
             "reset_confirm": "确定要恢复默认设置吗？当前的设置将被覆盖。",
             "reset_success": "已成功恢复默认设置",
-            "reset_failed": "恢复默认设置失败：{error}"
+            "reset_failed": "恢复默认设置失败：{error}",
+            "auto_start_failed": "设置开机自启动失败，请检查系统权限后重试。"
         },
         "error": {
             "title": "设置错误",
