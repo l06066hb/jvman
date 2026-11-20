@@ -1,6 +1,6 @@
 # JDK Version Manager
 
-[![Version](https://img.shields.io/badge/version-1.0.13-blue)](https://github.com/l06066hb/jvman/releases)
+[![Version](https://img.shields.io/badge/version-1.0.14-blue)](https://github.com/l06066hb/jvman/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20|%20macOS%20|%20Linux-lightgrey.svg)](https://github.com/l06066hb/jvman)
 [![Python](https://img.shields.io/badge/python-3.8+-green.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -187,13 +187,15 @@ python scripts/build.py --platform windows --type all
 
 ## Latest Version
 
-v1.0.13 Major Updates:
-- ✨ [Added] Language selection dialog on first launch (中文/English)
-- ✨ [Added] Automatic system language detection (cross-platform, based on QLocale / locale / env vars)
-- 🔄 [Changed] Default language is no longer hardcoded to Chinese; now auto-detected from system language
-- � [Fixed] Critical crash on Windows when clicking the Settings tab (variable shadowing translation function)
-- 🐛 [Fixed] Crash on macOS/Linux when `.profile` does not exist
-- 🐛 [Fixed] Multiple language initialization and fallback issues
+v1.0.14 Major Updates:
+- ✨ [Added] Update check queries both Gitee and GitHub and uses the newer release
+- ✨ [Added] Update packages are resolved from the release `release.json` asset (exact name, size, SHA-256)
+- ✨ [Added] JDK version status hints (checking / available / offline)
+- 🔄 [Changed] Update download runs on a background thread; the UI no longer freezes
+- 🔄 [Changed] Cancelling a download finishes silently instead of showing an error dialog
+- 🐛 [Fixed] macOS update packages always 404; no Content-Length mistaken for a broken file
+- 🐛 [Fixed] Retry after cancel or failure doing nothing
+- 🐛 [Fixed] Temurin / Corretto download link resolution failures
 
 For complete release notes, please check [CHANGELOG.en.md](CHANGELOG.en.md)
 

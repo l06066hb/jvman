@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.14] - 2026-11-20
+
+### Added
+- 更新检查同时查询 Gitee 与 GitHub，取版本号最高的源，不再因镜像落后而漏掉新版本
+- 更新包下载前读取 Release 附件的 `release.json` 清单，获取准确的文件名、大小与 SHA-256
+- JDK 版本状态提示（检测中 / 可直接下载 / 暂时离线）
+- 下载进度支持「文件大小未知」状态，服务器不返回 Content-Length 时不再一直停在 0%
+
+### Changed
+- 更新包改为后台线程下载，下载大文件时界面不再卡死
+- 取消下载改为静默收尾，不再弹出「下载失败」对话框
+- JDK 下载链接解析增加缓存，切换版本或取消后重试不再重复探测
+- 配置文件写入加锁并改为原子替换，检查线程与界面同时写配置不再冲突
+- 构建脚本清理被占用文件时不再中断打包
+
+### Fixed
+- 修复启动时的更新提示可能被吞掉、不弹窗的问题
+- 修复「每 24 小时检查一次」实际按小时计算，导致检查过于频繁或失效
+- 修复 `api.github.com` 被安全校验误判为非法域名，GitHub 更新源不可用
+- 修复 macOS 更新包下载必然 404（清单里只有 dmg 时自动改用 dmg）
+- 修复服务器未提供 Content-Length 时更新包被误判为「文件不完整」
+- 修复取消下载后立即重试被拒绝、两个下载互相覆盖临时文件
+- 修复下载失败后再次点击「下载」没有任何反应
+- 修复退出程序时下载线程未结束可能引发的崩溃
+- 修复 Adoptium 接口只接受主版本号，导致 Temurin 下载链接解析失败
+- 修复 Amazon Corretto 下载地址拼接错误（缺少文件名、系统与架构写反）
+- 修复 JDK 链接探测超时过短（5 秒），网络稍慢就整体失败
+- 修复取消 JDK 下载要等链接解析完成才生效
+- 修复错误提示内容重复（`Download failed: Download failed: ...`）
+
 ## [1.0.13] - 2026-08-01
 
 ### Added

@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.14] - 2026-11-20
+
+### Added
+- Update check now queries both Gitee and GitHub and picks the source with the highest version, so a lagging mirror can no longer hide a new release
+- Update package resolution reads the `release.json` asset from the release to get the exact filename, size and SHA-256
+- JDK version status hints (checking / available / offline)
+- Download progress supports an "unknown size" state instead of staying at 0% when the server omits Content-Length
+
+### Changed
+- Update packages are downloaded on a background thread, so the UI no longer freezes on large files
+- Cancelling a download now finishes silently instead of showing a "download failed" dialog
+- JDK download link resolution is cached; switching versions or retrying after cancel no longer re-probes every mirror
+- Config writes are locked and atomically replaced, so the check thread and the UI no longer conflict
+- Build scripts no longer abort when a file is locked by another process
+
+### Fixed
+- Fixed the startup update notification sometimes being swallowed and never shown
+- Fixed the "check every 24 hours" interval being treated as hours
+- Fixed `api.github.com` being rejected by URL validation, which disabled the GitHub update source
+- Fixed macOS update packages always returning 404 (now falls back to the dmg when that is all the release ships)
+- Fixed update packages being reported as incomplete when the server sends no Content-Length
+- Fixed retry being rejected right after cancelling a download, and two downloads overwriting each other's temporary file
+- Fixed clicking "Download" again after a failure doing nothing
+- Fixed a potential crash when quitting while a download thread is still running
+- Fixed Temurin link resolution failing because the Adoptium API only accepts major versions
+- Fixed Amazon Corretto download URLs being assembled incorrectly (missing filename, OS and architecture swapped)
+- Fixed JDK link probing timing out too early (5s), which failed on any slow network
+- Fixed cancelling a JDK download only taking effect after link resolution finished
+- Fixed duplicated error text (`Download failed: Download failed: ...`)
+
 ## [1.0.13] - 2026-08-01
 
 ### Added
