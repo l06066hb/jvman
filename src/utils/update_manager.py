@@ -332,16 +332,20 @@ class UpdateManager(QObject):
             self.show_error.emit(_("update.dialog.title"), message)
         self.check_update_complete.emit(False, message)
 
-    def _record_check_time(self):
+    def _record_check_time(self, reached_source=True):
         """记录本次检查时间，供自动检查的间隔判断使用
 
         早期版本只写了内存里的 last_check_time，配置里始终是 None，
         于是每次启动都会重新检查。
+
+        连不上任何源时会把 reached_source 记为 False：那种情况只等半小时
+        就重试，否则用户在启动瞬间断一下网，当天就再也看不到更新提示了。
         """
         now = datetime.now()
         self.last_check_time = now
         try:
             self.config_manager.set("update.last_check_time", now.isoformat())
+            self.config_manager.set("update.last_check_ok", bool(reached_source))
             self.config_manager.save()
         except Exception as e:
             logger.warning(f"记录更新检查时间失败: {str(e)}")
@@ -435,9 +439,11 @@ class UpdateManager(QObject):
         逐个查询候选源的 latest release，取版本号最大的一个：Gitee 的发布
         可能落后于 GitHub，按延迟选源会漏掉新版本。
         """
+        reached_source = False
         try:
             current_version = str(self.config_manager.get("version") or "0")
             candidates, errors = self._collect_release_candidates()
+            reached_source = bool(candidates)
 
             if not candidates:
                 details = "\n".join(errors) if errors else _(
@@ -476,7 +482,7 @@ class UpdateManager(QObject):
                 _("update.status.process_failed").format(error=str(e))
             )
         finally:
-            self._record_check_time()
+            self._record_check_time(reached_source)
 
     def download_update_async(self, url, target_path, expected_hash=None):
         """在后台线程下载更新包，返回是否真的启动"""
@@ -515,7 +521,10 @@ class UpdateManager(QObject):
         下载先写 .part 临时文件，校验通过后再原子替换，避免中途失败留下一个
         看起来「已完成」的残缺安装包。
         """
-        temp_path = f"{target_path}.part"
+        # 临时文件名必须唯一：取消后立刻重下时，旧线程的 finally 会删掉
+        # 自己的 .part，如果两个线程共用一个名字，删掉的就是新线程正在写的
+        # 那份文件。
+        temp_path = f"{target_path}.{time.time_ns()}.part"
         download_success = False
         response = None
 
@@ -541,8 +550,12 @@ class UpdateManager(QObject):
                 )
 
             total_size = int(response.headers.get("content-length", 0))
-            if total_size <= 0:
-                logger.warning("更新包响应缺少 content-length，进度条将不显示百分比")
+            # content-length 缺失时没有百分比可算，用 -1 让对话框切成忙碌态；
+            # 否则进度条会一直停在 0%，用户会以为卡死
+            unknown_total = total_size <= 0
+            if unknown_total:
+                logger.warning("更新包响应缺少 content-length，进度条改用忙碌态")
+                self.download_progress.emit(-1)
 
             block_size = 256 * 1024
             downloaded = 0
@@ -559,7 +572,11 @@ class UpdateManager(QObject):
                     downloaded += len(data)
                     f.write(data)
 
-                    if total_size <= 0:
+                    if unknown_total:
+                        current_time = time.time()
+                        if current_time - last_progress_time >= 0.5:
+                            self.download_progress.emit(-1)
+                            last_progress_time = current_time
                         continue
                     current_progress = min(99, int(downloaded * 100 / total_size))
                     current_time = time.time()
@@ -592,6 +609,11 @@ class UpdateManager(QObject):
             self.download_complete.emit(target_path)
             return True
 
+        except requests.exceptions.ChunkedEncodingError:
+            # 服务端提前断开、实际字节少于 content-length。别把 urllib3 的
+            # "Connection broken: IncompleteRead(...)" 原文丢给用户。
+            logger.error("更新包传输中断（响应被提前关闭）")
+            return self._abort_download(_("update.error.incomplete"))
         except requests.exceptions.Timeout:
             return self._abort_download(_("update.error.timeout"))
         except requests.exceptions.ConnectionError:
@@ -745,6 +767,11 @@ class UpdateManager(QObject):
                     interval_seconds = 24 * 3600
                 if 0 < interval_seconds < 3600:
                     interval_seconds *= 3600
+
+                # 上次一个源都没连上：半小时后就可以再试。否则早上开机时
+                # 断了一下网，用户当天就再也收不到更新提示了。
+                if not self.config_manager.get("update.last_check_ok", True):
+                    interval_seconds = min(interval_seconds, 30 * 60)
 
                 if datetime.now() - last_check < timedelta(seconds=interval_seconds):
                     logger.debug(f"距离上次检查不足 {interval_seconds} 秒，跳过")

@@ -1051,6 +1051,7 @@
             "cancelled": "Download cancelled",
             "connection": "Network connection failed",
             "general": "Update failed: {error}",
+            "download_busy": "The previous download is still stopping, please try again in a moment",
             "incomplete": "The downloaded file is incomplete",
             "install_failed": "Failed to install the update: {error}",
             "no_size": "Unable to get the file size from {url}",
@@ -1075,7 +1076,8 @@
             "download": {
                 "failed": "Download failed: {error}",
                 "preparing": "Preparing download…",
-                "progress": "Downloading: {percent}%"
+                "progress": "Downloading: {percent}%",
+                "unknown_size": "Downloading (server did not report file size)…"
             }
         },
         "package_type": {

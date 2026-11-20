@@ -94,12 +94,28 @@ class UpdateNotificationDialog(QDialog):
         self.init_ui()
 
         # 连接信号
-        if self.parent and hasattr(self.parent, "update_manager"):
-            self.parent.update_manager.download_progress.connect(self.update_progress)
-            self.parent.update_manager.download_complete.connect(
-                self.on_download_complete
-            )
-            self.parent.update_manager.download_error.connect(self.on_download_error)
+        self._connect_signals()
+
+    def _connect_signals(self):
+        """连接更新管理器的下载信号
+
+        每次开始下载都要重新连一遍：失败时 _disconnect_signals() 会把三个
+        信号全部断开，用户点「下载」重试时如果不再连回去，进度、完成、错误
+        都收不到，界面会一直停在「准备下载」。
+        """
+        if not (self.parent and hasattr(self.parent, "update_manager")):
+            return
+        manager = self.parent.update_manager
+        for signal, slot in (
+            (manager.download_progress, self.update_progress),
+            (manager.download_complete, self.on_download_complete),
+            (manager.download_error, self.on_download_error),
+        ):
+            try:
+                signal.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass  # 之前没连过，或对话框已销毁
+            signal.connect(slot)
 
     def init_ui(self):
         """初始化UI"""
@@ -304,11 +320,25 @@ class UpdateNotificationDialog(QDialog):
         self.setLayout(layout)
 
     def update_progress(self, progress):
-        """更新下载进度"""
-        if not self.progress_widget.isVisible():
+        """更新下载进度
+
+        progress 为负表示服务端没有给 content-length（chunked 响应），
+        此时没有百分比可算，切成忙碌态，否则进度条会一直停在 0%。
+        """
+        if self.progress_widget.isHidden():
             self.progress_widget.show()
             self.download_button.setEnabled(False)
 
+        if progress < 0:
+            if self.progress_bar.maximum() != 0:
+                self.progress_bar.setRange(0, 0)
+            self.progress_label.setText(
+                _("update.new_version.download.unknown_size")
+            )
+            return
+
+        if self.progress_bar.maximum() == 0:
+            self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(progress)
         self.progress_label.setText(
             _("update.new_version.download.progress").format(percent=progress)
@@ -330,8 +360,10 @@ class UpdateNotificationDialog(QDialog):
 
         try:
             self.is_downloading = True
+            self._connect_signals()
             self.progress_widget.show()
             self.download_button.setEnabled(False)
+            self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(0)
             self.progress_label.setText(_("update.new_version.download.preparing"))
 
@@ -348,9 +380,19 @@ class UpdateNotificationDialog(QDialog):
                     self.download_url, save_path, self.update_info.get("sha256")
                 )
                 if not started:
+                    # 上一个下载线程还没退出（取消后立刻重下时会这样），
+                    # 静默恢复按钮会让用户以为点了没反应
                     self.is_downloading = False
-                    self.download_button.setEnabled(True)
                     self.progress_widget.hide()
+                    self.progress_label.setText(
+                        _("update.new_version.download.preparing")
+                    )
+                    self.download_button.setEnabled(True)
+                    QMessageBox.information(
+                        self,
+                        _("update.dialog.title"),
+                        _("update.error.download_busy"),
+                    )
         except Exception as e:
             self.is_downloading = False
             self.on_download_error(str(e))
@@ -359,6 +401,8 @@ class UpdateNotificationDialog(QDialog):
         """下载完成处理"""
         try:
             self.is_downloading = False
+            self.progress_bar.setRange(0, 100)
+            self.progress_bar.setValue(100)
             self.progress_label.setText(_("update.dialog.download.complete"))
             self.download_path = file_path
 
@@ -525,38 +569,41 @@ class UpdateNotificationDialog(QDialog):
         )
 
     def _disconnect_signals(self):
-        """断开所有信号连接并重置状态"""
+        """断开所有信号连接并重置状态
+
+        三个 disconnect 必须各自独立捕获异常：其中任何一个抛 TypeError
+        （未连接时就会抛），原先那个裸 except 会让后面的取消下载和按钮恢复
+        整段被跳过，下载线程就一直在后台跑。
+        """
         if self.parent and hasattr(self.parent, "update_manager"):
-            try:
-                self.parent.update_manager.download_progress.disconnect(
-                    self.update_progress
-                )
-                self.parent.update_manager.download_complete.disconnect(
-                    self.on_download_complete
-                )
-                self.parent.update_manager.download_error.disconnect(
-                    self.on_download_error
-                )
+            manager = self.parent.update_manager
+            for signal, slot in (
+                (manager.download_progress, self.update_progress),
+                (manager.download_complete, self.on_download_complete),
+                (manager.download_error, self.on_download_error),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (TypeError, RuntimeError):
+                    pass
 
-                # 取消下载
-                if self.is_downloading:
-                    self.parent.update_manager.cancel_download()
+            # 先取消下载，再重置状态
+            if self.is_downloading:
+                manager.cancel_download()
 
-                # 重置更新管理器状态
-                self.parent.update_manager.reset_check_state()
-            except:
-                pass
+            manager.reset_check_state()
 
-            # 重置设置页面的更新按钮状态
-            if hasattr(self.parent, "settings_tab"):
-                self.parent.settings_tab._reset_update_button()
+        # 重置设置页面的更新按钮状态
+        if hasattr(self.parent, "settings_tab"):
+            self.parent.settings_tab._reset_update_button()
 
-            # 重置下载状态
-            self.is_downloading = False
-            self.download_button.setEnabled(True)
-            self.progress_widget.hide()
-            self.progress_bar.setValue(0)
-            self.progress_label.setText(_("update.new_version.download.preparing"))
+        # 重置下载状态
+        self.is_downloading = False
+        self.download_button.setEnabled(True)
+        self.progress_widget.hide()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_label.setText(_("update.new_version.download.preparing"))
 
     def open_changelog(self):
         """打开更新日志链接"""
