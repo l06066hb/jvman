@@ -147,17 +147,27 @@ class UpdateManager(QObject):
         return sources
 
     def _get_source_urls(self, source):
-        """取某个源的 URL 配置，缺失时返回 None"""
-        urls = self.config_manager.get(f"update.{source}", {})
-        if not isinstance(urls, dict) or not urls.get("api_url"):
+        """取某个源的 URL 配置，缺失时返回 None
+
+        逐键读取而不是先取 update.{source} 子树：ConfigManager.get() 一旦在
+        用户配置里找到同名子树就整体返回，用户改过其中一个键时，程序配置里
+        的其它键（比如 api_url）就被遮蔽了。
+
+        download_url 也必须存在：只有 api_url 的源能查到版本号，却拼不出
+        可下载的地址，一旦它的版本号最高，整个检查就会卡在「链接非法」上。
+        """
+        prefix = f"update.{source}"
+        api_url = self.config_manager.get(f"{prefix}.api_url")
+        download_url = self.config_manager.get(f"{prefix}.download_url")
+        if not api_url or not download_url:
             return None
-        raw_url = urls.get("raw_url", "")
+        raw_url = self.config_manager.get(f"{prefix}.raw_url", "") or ""
         return {
             "source": source,
-            "api_url": urls.get("api_url", ""),
+            "api_url": api_url,
             "raw_url": raw_url,
-            "download_url": urls.get("download_url", ""),
-            "releases_url": urls.get("releases_url", ""),
+            "download_url": download_url,
+            "releases_url": self.config_manager.get(f"{prefix}.releases_url", "") or "",
             "changelog_url": f"{raw_url}/{self._get_changelog_path()}",
         }
 
@@ -175,6 +185,7 @@ class UpdateManager(QObject):
         for source in self._get_candidate_sources():
             urls = self._get_source_urls(source)
             if not urls:
+                errors.append(f"{source}: missing url config")
                 continue
             if not self.security.validate_url(urls["api_url"]):
                 errors.append(f"{source}: invalid api url")
