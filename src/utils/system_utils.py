@@ -751,6 +751,8 @@ class UnixManager(SystemManager):
 
             # 定义配置文件优先级顺序
             config_files = [
+                os.path.join(home, ".zshrc"),  # macOS 默认 shell
+                os.path.join(home, ".zprofile"),
                 os.path.join(home, ".bash_profile"),  # 最高优先级
                 os.path.join(home, ".bashrc"),
                 os.path.join(home, ".profile"),
@@ -846,170 +848,145 @@ class UnixManager(SystemManager):
             logger.error(f"获取环境变量失败: {str(e)}")
             return _("settings.env.not_set")
 
+    def _get_shell_config_file(self):
+        """按当前 shell 选择启动脚本
+
+        macOS 默认是 zsh，只写 .bash_profile 不会生效；Linux 上 Bash 的
+        交互式配置通常是 .bashrc。
+        """
+        home = os.path.expanduser("~")
+        shell = os.path.basename(os.environ.get("SHELL", "bash")).lower()
+        if "zsh" in shell:
+            candidates = [os.path.join(home, ".zshrc"), os.path.join(home, ".zprofile")]
+        elif platform.system() == "Darwin":
+            candidates = [
+                os.path.join(home, ".bash_profile"),
+                os.path.join(home, ".profile"),
+            ]
+        else:
+            candidates = [
+                os.path.join(home, ".bashrc"),
+                os.path.join(home, ".profile"),
+            ]
+
+        for path in candidates:
+            if os.path.exists(path) and os.access(path, os.W_OK):
+                return path
+        return candidates[0]
+
+    @staticmethod
+    def _strip_env_lines(lines, name):
+        """移除设置某个变量的行（含 export 前缀），其余内容原样保留"""
+        pattern = re.compile(rf"^\s*(?:export\s+)?{re.escape(name)}\s*=")
+        return [line for line in lines if not pattern.match(line)]
+
     def set_environment_variable(self, name, value, config_file=None):
-        """设置系统环境变量"""
+        """设置系统环境变量（写入 shell 启动脚本）
+
+        只增删与目标变量相关的行，注释、alias、if 块等原有内容保持不变。
+        旧实现把整个文件重建成若干条 export，会把这些内容全部删掉。
+        """
         try:
-            if self.is_linux:
-                # 如果没有指定配置文件，使用默认的配置文件
-                if not config_file:
-                    # 按优先级尝试配置文件
-                    config_files = [
-                        os.path.expanduser("~/.bash_profile"),
-                        os.path.expanduser("~/.profile"),
-                        os.path.expanduser("~/.bashrc"),
-                    ]
+            if platform.system() not in ("Linux", "Darwin"):
+                logger.error(
+                    f"当前平台不支持通过 shell 配置设置环境变量: {platform.system()}"
+                )
+                return False
 
-                    # 选择第一个可写的配置文件
-                    for cf in config_files:
-                        if os.path.exists(os.path.dirname(cf)) and os.access(
-                            os.path.dirname(cf), os.W_OK
-                        ):
-                            config_file = cf
-                            break
+            if not value:
+                logger.error(f"环境变量 {name} 的值为空")
+                return False
 
-                    if not config_file:
-                        config_file = os.path.expanduser("~/.bash_profile")
+            if not config_file:
+                config_file = self._get_shell_config_file()
 
-                if not config_file:
-                    logger.error("未找到环境变量配置文件")
+            config_dir = os.path.dirname(config_file)
+            if config_dir and not os.path.exists(config_dir):
+                os.makedirs(config_dir, exist_ok=True)
+
+            content = ""
+            if os.path.exists(config_file):
+                with open(config_file, "r") as f:
+                    content = f.read()
+
+            lines = content.splitlines()
+
+            if name == "PATH":
+                # PATH 用追加写法保留用户已有条目，只清掉 JVMan 之前写入的那行
+                entry = str(value).strip().strip('"').strip("'")
+                if entry.endswith("/bin/bin"):
+                    entry = entry[: -len("/bin")]
+                lines = [
+                    line
+                    for line in lines
+                    if not (
+                        re.match(r"^\s*export\s+PATH\s*=", line)
+                        and ("JAVA_HOME" in line or "jvman" in line.lower())
+                    )
+                ]
+                lines.append(f'export PATH="{entry}:$PATH"')
+            else:
+                lines = self._strip_env_lines(lines, name)
+                if any(ch.isspace() for ch in str(value)):
+                    lines.append(f'export {name}="{value}"')
+                else:
+                    lines.append(f"export {name}={value}")
+
+            new_content = "\n".join(lines).rstrip() + "\n"
+
+            try:
+                with open(config_file, "w") as f:
+                    f.write(new_content)
+            except PermissionError:
+                # 如果没有写入权限，尝试使用 sudo
+                temp_file = "/tmp/jvman_env_temp"
+                with open(temp_file, "w") as f:
+                    f.write(new_content)
+
+                result = subprocess.run(
+                    ["sudo", "mv", temp_file, config_file],
+                    capture_output=True,
+                    text=True,
+                )
+                if result.returncode != 0:
+                    logger.error(f"写入配置文件失败: {result.stderr}")
                     return False
 
-                # 确保配置文件目录存在
-                config_dir = os.path.dirname(config_file)
-                if not os.path.exists(config_dir):
-                    try:
-                        os.makedirs(config_dir, exist_ok=True)
-                    except Exception as e:
-                        logger.error(f"创建配置文件目录失败: {str(e)}")
-                        return False
-
-                # 读取现有内容
-                content = ""
-                if os.path.exists(config_file):
-                    with open(config_file, "r") as f:
-                        content = f.read()
-
-                # 解析现有的环境变量设置
-                lines = content.split("\n")
-                new_lines = []
-                env_vars = {}
-
-                # 收集所有环境变量设置
-                for line in lines:
-                    if not line.strip() or line.strip().startswith("#"):
-                        continue
-
-                    if "=" in line:
-                        parts = line.split("=", 1)
-                        var_name = parts[0].strip().replace("export ", "").strip()
-                        var_value = parts[1].strip().strip('"').strip("'")
-                        env_vars[var_name] = var_value
-
-                # 准备新的环境变量设置
-                if name == "JAVA_HOME":
-                    env_vars["JAVA_HOME"] = value
-                elif name == "PATH":
-                    current_path = env_vars.get("PATH", "")
-                    if current_path:
-                        paths = [
-                            p
-                            for p in current_path.split(":")
-                            if not any(x in p.lower() for x in ["java", "jdk"])
-                        ]
-                        paths.insert(0, "$JAVA_HOME/bin")
-                        env_vars["PATH"] = ":".join(paths)
-                    else:
-                        env_vars["PATH"] = "$JAVA_HOME/bin:$PATH"
-                elif name == "CLASSPATH":
-                    env_vars["CLASSPATH"] = (
-                        ".:$JAVA_HOME/lib/dt.jar:$JAVA_HOME/lib/tools.jar"
+            # 立即在当前进程生效（新开的终端会读到写入的配置）
+            try:
+                if name == "PATH":
+                    expanded = str(value).replace(
+                        "$JAVA_HOME", os.environ.get("JAVA_HOME", "")
                     )
-
-                # 重建配置文件内容
-                new_content = []
-                if not content.startswith("# Created by JVMan"):
-                    new_content.append("# Created by JVMan")
-                    new_content.append("")
-
-                # 添加环境变量设置
-                for var_name, var_value in env_vars.items():
-                    if var_value.startswith("$"):
-                        new_content.append(f"export {var_name}={var_value}")
-                    else:
-                        new_content.append(f'export {var_name}="{var_value}"')
-
-                # 写回文件
-                try:
-                    with open(config_file, "w") as f:
-                        f.write("\n".join(new_content) + "\n")
-                except PermissionError:
-                    # 如果没有写入权限，尝试使用 sudo
-                    temp_file = "/tmp/jvman_env_temp"
-                    with open(temp_file, "w") as f:
-                        f.write("\n".join(new_content) + "\n")
-
-                    result = subprocess.run(
-                        ["sudo", "mv", temp_file, config_file],
-                        capture_output=True,
-                        text=True,
-                    )
-                    if result.returncode != 0:
-                        logger.error(f"写入配置文件失败: {result.stderr}")
-                        return False
-
-                # 立即生效
-                try:
-                    # 1. 更新当前进程的环境变量
-                    os.environ[name] = value
+                    current_path = os.environ.get("PATH", "")
+                    if expanded and expanded not in current_path.split(":"):
+                        os.environ["PATH"] = f"{expanded}:{current_path}"
+                else:
+                    os.environ[name] = str(value)
                     if name == "JAVA_HOME":
-                        java_bin = os.path.join(value, "bin")
+                        java_bin = os.path.join(str(value), "bin")
                         current_path = os.environ.get("PATH", "")
                         if java_bin not in current_path.split(":"):
                             os.environ["PATH"] = f"{java_bin}:{current_path}"
+            except Exception as e:
+                logger.warning(f"更新当前进程环境变量失败（不影响配置写入）: {str(e)}")
 
-                    # 2. 重新加载 shell 配置
-                    shell = os.environ.get("SHELL", "/bin/bash")
-                    subprocess.run([shell, "-c", f"source {config_file}"], check=True)
-
-                except Exception as e:
-                    logger.warning(
-                        f"执行环境变量立即生效命令失败（不影响设置）: {str(e)}"
-                    )
-
-                return True
-
-            # ... existing code for other platforms ...
+            return True
 
         except Exception as e:
             logger.error(f"设置环境变量失败: {str(e)}")
             return False
 
     def update_path_variable(self, new_path, config_file=None):
-        """更新PATH环境变量
-        Args:
-            new_path: 新的PATH值
-            config_file: 指定要写入的配置文件路径
+        """把 Java 的 bin 目录追加到 PATH
+
+        传入的是要加入 PATH 的条目（如 $JAVA_HOME/bin），不是完整的 PATH。
         """
-        try:
-            current_path = os.environ.get("PATH", "")
-            paths = current_path.split(os.pathsep)
-
-            # 移除所有包含 java 或 jdk 的路径
-            paths = [
-                p for p in paths if not any(x in p.lower() for x in ["java", "jdk"])
-            ]
-
-            # 添加新的 Java 路径
-            java_bin = os.path.join(new_path, "bin")
-            if java_bin not in paths:
-                paths.insert(0, java_bin)
-
-            # 更新 PATH
-            new_path_value = os.pathsep.join(paths)
-            return self.set_environment_variable("PATH", new_path_value, config_file)
-        except Exception as e:
-            logger.error(f"更新 PATH 环境变量失败: {str(e)}")
-            return False
+        entry = str(new_path)
+        # 旧调用点会传 "$JAVA_HOME/bin"，这里再拼一次 bin 就成了 bin/bin
+        if entry.endswith("/bin/bin"):
+            entry = entry[: -len("/bin")]
+        return self.set_environment_variable("PATH", entry, config_file)
 
 
 # 在文件末尾初始化系统管理器
