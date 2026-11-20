@@ -938,16 +938,6 @@ class DownloadTab(QWidget):
         """取消当前操作"""
         try:
             if self.download_thread and self.download_thread.isRunning():
-                # 防止重复连接信号
-                try:
-                    self.download_thread.cleanup_complete.disconnect()
-                except:
-                    pass
-                # 连接清理完成信号
-                self.download_thread.cleanup_complete.connect(
-                    self.on_download_cleanup_complete
-                )
-
                 # 更新进度对话框状态
                 if self.progress_dialog:
                     self.progress_dialog.status_label.setText(
@@ -958,9 +948,8 @@ class DownloadTab(QWidget):
                     )
                     self.progress_dialog.cancel_button.setEnabled(False)
 
-                # 取消下载
+                # 只置取消标志，清理与关对话框由线程的信号驱动
                 self.download_thread.cancel()
-                # 下载线程自行清理，直接返回
                 return
 
             if self.install_thread and self.install_thread.isRunning():
@@ -983,35 +972,41 @@ class DownloadTab(QWidget):
                 )
 
     def on_download_cleanup_complete(self):
-        """下载清理完成回调"""
+        """下载取消后的清理完成回调
+
+        线程已经在 run() 的 finally 里关掉句柄、删掉半截文件，这里只负责
+        收界面，不再 wait()（会阻塞 UI）也不在这里 deleteLater（线程可能
+        还没真正退出）。
+        """
         try:
-            # 断开所有信号连接
-            if self.download_thread:
-                try:
-                    self.download_thread.cleanup_complete.disconnect()
-                    self.download_thread.progress.disconnect()
-                    self.download_thread.finished.disconnect()
-                except:
-                    pass
-
-                # 等待线程完成并删除
-                if self.download_thread.isRunning():
-                    self.download_thread.wait()
-                self.download_thread.deleteLater()
-                self.download_thread = None
-
-            # 重置状态
             self.is_downloading = False
-
-            # 关闭进度对话框
             if self.progress_dialog:
                 self.progress_dialog.reject()
                 self.progress_dialog = None
-
         except Exception as e:
             logger.error(f"处理清理完成事件失败: {str(e)}")
-            if self.progress_dialog:
-                self.progress_dialog.show_error(f"处理清理完成事件失败: {str(e)}")
+
+    def on_download_thread_finished(self):
+        """下载线程退出后释放对象
+
+        取消分支不会发 download_finished，只靠 cleanup_complete；如果取消
+        请求恰好落在 run() 已经结束之后，清理信号就不会再发出来，这里兜底
+        把对话框收掉。
+        """
+        thread = self.sender()
+        is_current = thread is self.download_thread
+        if is_current:
+            self.download_thread = None
+            # 取消请求可能落在 run() 结束之后，这时 cleanup_complete 不会再发，
+            # 兜底把进度对话框收掉
+            if self.is_downloading:
+                self.is_downloading = False
+                if self.progress_dialog:
+                    self.progress_dialog.reject()
+                    self.progress_dialog = None
+
+        if thread:
+            thread.deleteLater()
 
     def update_download_progress(self, current, total):
         """更新下载进度"""
@@ -1584,21 +1579,13 @@ class DownloadTab(QWidget):
             )
             return
 
-        # 如果存在旧的下载线程，确保它已经停止并清理
+        # 如果存在旧的下载线程，只发取消；线程退出后由 finished 信号释放对象，
+        # 这里 wait() 会把界面卡在网络的读超时上。
         if hasattr(self, "download_thread") and self.download_thread:
-            try:
-                # 断开所有信号连接
-                self.download_thread.cleanup_complete.disconnect()
-                self.download_thread.progress.disconnect()
-                self.download_thread.finished.disconnect()
-            except:
-                pass
-
-            # 等待线程完成并删除
             if self.download_thread.isRunning():
                 self.download_thread.cancel()
-                self.download_thread.wait()
-            self.download_thread.deleteLater()
+            else:
+                self.download_thread.deleteLater()
             self.download_thread = None
 
         # 重置进度对话框
@@ -1624,7 +1611,9 @@ class DownloadTab(QWidget):
             self.downloader, self.vendor, self.version, self.target_dir
         )
         self.download_thread.progress.connect(self.update_download_progress)
-        self.download_thread.finished.connect(self.on_download_complete)
+        self.download_thread.download_finished.connect(self.on_download_complete)
+        self.download_thread.cleanup_complete.connect(self.on_download_cleanup_complete)
+        self.download_thread.finished.connect(self.on_download_thread_finished)
         self.download_thread.start()
 
     def on_vendor_changed(self, vendor):
@@ -1840,7 +1829,9 @@ class DownloadThread(QThread):
     """下载线程"""
 
     progress = pyqtSignal(int, int)  # 当前大小，总大小
-    finished = pyqtSignal(bool, str)  # 成功标志，消息
+    # 注意不要叫 finished：那会覆盖 QThread 自带的 finished 信号，
+    # 线程退出时就没法再通知界面清理引用了。
+    download_finished = pyqtSignal(bool, str)  # 成功标志，消息
     cleanup_complete = pyqtSignal()  # 清理完成信号
 
     def __init__(self, downloader, vendor, version, target_dir):
@@ -1854,7 +1845,6 @@ class DownloadThread(QThread):
         self.file_handle = None  # 文件句柄
         self.response = None  # 响应对象
         self.download_success = False  # 下载是否成功
-        self.is_cleaning = False  # 是否正在清理
 
     def run(self):
         """执行下载任务"""
@@ -1862,7 +1852,7 @@ class DownloadThread(QThread):
             # 获取下载链接
             download_url = self.downloader._get_download_url(self.vendor, self.version)
             if not download_url:
-                self.finished.emit(False, _("download.error.no_url"))
+                self.download_finished.emit(False, _("download.error.no_url"))
                 return
 
             # 设置下载文件路径
@@ -1878,7 +1868,7 @@ class DownloadThread(QThread):
                 timeout=30,
             )
             if not self.response or self.response.status_code != 200:
-                self.finished.emit(False, _("download.error.request_failed"))
+                self.download_finished.emit(False, _("download.error.request_failed"))
                 return
 
             # 获取文件大小
@@ -1907,13 +1897,13 @@ class DownloadThread(QThread):
                 and os.path.getsize(self.current_file) == total_size
             ):
                 self.download_success = True
-                self.finished.emit(True, _("download.success"))
+                self.download_finished.emit(True, _("download.success"))
             else:
-                self.finished.emit(False, _("download.error.incomplete"))
+                self.download_finished.emit(False, _("download.error.incomplete"))
 
         except Exception as e:
             logger.error(f"下载失败: {str(e)}")
-            self.finished.emit(False, _("download.error.failed").format(error=str(e)))
+            self.download_finished.emit(False, _("download.error.failed").format(error=str(e)))
 
         finally:
             self.close_handles()
@@ -1926,41 +1916,20 @@ class DownloadThread(QThread):
                     os.remove(self.current_file)
                 except Exception as e:
                     logger.error(f"清理未完成的下载文件失败: {str(e)}")
+            # 取消时由本线程发信号通知界面收尾；不在这里发的话，界面会一直
+            # 停在「正在取消」，因为取消分支不会走到 download_finished。
+            if self.is_cancelled:
+                self.cleanup_complete.emit()
 
     def cancel(self):
-        """取消下载"""
-        if self.is_cancelled:  # 如果已经取消，直接返回
-            return
+        """取消下载
+
+        只置取消标志，句柄关闭和文件删除都交给下载线程的 finally 处理。
+        原先在这里直接关闭 response / 文件句柄，再 quit() + wait() 等线程退出，
+        会让界面卡在 iter_content 的读超时上（最长 30 秒），并且和线程争用同一
+        个文件句柄。
+        """
         self.is_cancelled = True
-        self.start_cleanup()  # 开始清理
-
-    def start_cleanup(self):
-        """开始清理过程"""
-        if self.is_cleaning:  # 如果已经在清理中，直接返回
-            return
-
-        self.is_cleaning = True
-        try:
-            # 先关闭句柄
-            self.close_handles()
-            # 删除文件
-            if self.current_file and os.path.exists(self.current_file):
-                try:
-                    os.remove(self.current_file)
-                    logger.info(
-                        _("log.debug.cleanup_success").format(file=self.current_file)
-                    )
-                except Exception as e:
-                    logger.error(_("log.error.cleanup_failed").format(error=str(e)))
-            # 发送清理完成信号
-            self.cleanup_complete.emit()
-        except Exception as e:
-            logger.error(_("log.error.cleanup_failed").format(error=str(e)))
-            self.cleanup_complete.emit()
-        finally:
-            # 确保线程能够正常退出
-            self.quit()
-            self.wait()
 
     def close_handles(self):
         """关闭文件句柄和响应对象"""
@@ -1987,13 +1956,6 @@ class DownloadThread(QThread):
 
         except Exception as e:
             logger.error(f"关闭句柄失败: {str(e)}")
-
-    def cancel(self):
-        """取消下载"""
-        if self.is_cancelled:  # 如果已经取消，直接返回
-            return
-        self.is_cancelled = True
-        self.start_cleanup()  # 开始清理
 
 
 class InstallThread(QThread):
