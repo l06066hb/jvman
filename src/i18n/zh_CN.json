@@ -764,7 +764,7 @@
                 "ok": "确定"
             },
             "error": {
-                "delete_failed": "删除失败: {error}",
+                "delete_failed": "删除失败",
                 "refresh_failed": "刷新列表失败",
                 "remove_failed": "删除 JDK 失败",
                 "title": "错误"

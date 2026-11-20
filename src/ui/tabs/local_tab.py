@@ -517,6 +517,18 @@ class LocalTab(QWidget):
             logger.error(_("version.info.detail.get_failed").format(error=str(e)))
             return None
 
+    @staticmethod
+    def _is_path_reachable(path):
+        """路径所在的根（Windows 盘符 / Unix 挂载点）是否存在
+
+        用来区分「JDK 被删了」和「磁盘没挂载」：后者不能当作记录失效处理。
+        """
+        if not path:
+            return False
+        drive, _rest = os.path.splitdrive(path)
+        root = drive + os.sep if drive else os.sep
+        return os.path.exists(root)
+
     def refresh_jdk_list(self):
         """刷新JDK列表"""
         try:
@@ -574,7 +586,11 @@ class LocalTab(QWidget):
 
             # 批量移除无效的JDK路径
             if invalid_paths:
-                for path in invalid_paths:
+                # 只移除「路径确实已经不在了」的记录。U 盘、移动硬盘或网络盘
+                # 没挂载时路径同样不存在，直接删记录会让用户的映射永久丢失，
+                # 这些只在本次列表里跳过。
+                removable = [p for p in invalid_paths if self._is_path_reachable(p)]
+                for path in removable:
                     jdk_info = next(
                         (jdk for jdk in jdks if jdk.get("path", "") == path), None
                     )
@@ -582,8 +598,12 @@ class LocalTab(QWidget):
                         self.config.remove_jdk(
                             path, is_mapped=(jdk_info.get("type") == "mapped")
                         )
-                # 保存配置以确保无效路径被移除
-                self.config.save()
+                if removable:
+                    # 保存配置以确保无效路径被移除
+                    self.config.save()
+                kept = [p for p in invalid_paths if p not in removable]
+                if kept:
+                    logger.warning(f"以下 JDK 路径暂时不可用，保留记录: {kept}")
 
             # 添加JDK条目（使用基本信息，详细信息将在异步加载后更新）
             for jdk in valid_jdks:
