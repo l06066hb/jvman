@@ -63,6 +63,9 @@ class JDKDownloader(QObject):
         # 初始化版本更新线程
         self.update_thread = None
 
+        # 已解析并验证过的下载链接：取消后立刻重下同一版本时不必再探一遍
+        self._link_cache = {}
+
         # 基础版本列表（作为备选）
         self.base_versions = {
             "Oracle JDK": [
@@ -767,8 +770,11 @@ class JDKDownloader(QObject):
                             for feature in version_features[version]["features"]
                         ]
 
-                # 获取下载链接
-                download_link = self._get_download_link(vendor, version)
+                # 获取下载链接。这里只做展示，不探测可用性：探测要走 3~4 个
+                # 网络请求（实测 OpenJDK 17.0.9 要 7.6 秒），而本方法在 UI
+                # 线程被调用，版本一换界面就会僵住。真正的下载链接由下载线程
+                # 调用 _get_download_url() 逐个验证。
+                download_link = self._get_download_link(vendor, version, verify=False)
 
                 # 预先获取所有需要的翻译文本
                 translations = {
@@ -1017,8 +1023,14 @@ class JDKDownloader(QObject):
             logger.warning(f"解析 OpenJDK {version} EA 链接失败: {str(e)}")
         return None
 
-    def _get_download_link(self, vendor, version):
-        """获取官方下载链接"""
+    def _get_download_link(self, vendor, version, verify=True):
+        """获取官方下载链接
+
+        verify=False 用于「版本信息面板」这类只需要展示一个链接的场景：
+        逐个探测候选地址要发 3~4 个请求，实测 OpenJDK 17.0.9 需要 7.6 秒，
+        而 _fetch_version_info 是在 UI 线程被调用的，会把界面卡住。真正下载
+        走的是默认的 verify=True，仍旧保证拿到的链接可用。
+        """
         try:
             # 获取当前平台信息
             from .platform_manager import platform_manager
@@ -1068,6 +1080,9 @@ class JDKDownloader(QObject):
                 # 失效时回退 Temurin：jdk.java.net 只托管当前 GA，17 页面已
                 # 明确标注 superseded，archive 里也只到 17.0.2。
                 candidate = version_map.get(version)
+                if not verify:
+                    # 展示用链接：不探测，直接给映射表里的地址
+                    return candidate
                 if candidate and self._probe_url(candidate):
                     return candidate
 
@@ -1114,6 +1129,10 @@ class JDKDownloader(QObject):
                 }
 
                 # 优先按版本号从 Adoptium API 解析，始终拿到当前最新补丁
+                if not verify:
+                    # 展示用链接：API 查询要 2 秒以上，这里直接用本地映射
+                    return version_map.get(version)
+
                 api_link = self._get_temurin_download_url(version)
                 if api_link:
                     return api_link
@@ -1257,8 +1276,13 @@ class JDKDownloader(QObject):
             # 显示名（Eclipse Temurin (Adoptium)），get_download_url 从未命中
             # 过；与其保留一段永远返回空串的「加速」逻辑，不如直接走已经
             # 逐个验证过的官方/上游解析。
+            cache_key = (vendor, version)
+            if cache_key in self._link_cache:
+                return self._link_cache[cache_key]
+
             url = self._get_download_link(vendor, version)
             if url:
+                self._link_cache[cache_key] = url
                 return url
 
             # 新发布的版本往往还没有厂商专属映射表；按版本号从上游 API 动态解析，
@@ -1269,6 +1293,7 @@ class JDKDownloader(QObject):
                     logger.warning(
                         f"{vendor} JDK {version} 暂无专属下载链接，已回退到 Temurin 官方构建"
                     )
+                    self._link_cache[cache_key] = fallback
                     return fallback
             return None
 
