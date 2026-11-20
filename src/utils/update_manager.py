@@ -4,7 +4,7 @@ import json
 import requests
 from datetime import datetime, timedelta
 from loguru import logger
-from PyQt6.QtCore import QObject, pyqtSignal
+from PyQt6.QtCore import QObject, pyqtSignal, QThread
 import time
 import re
 from PyQt6.QtWidgets import QMessageBox
@@ -15,6 +15,25 @@ from .security_manager import SecurityManager
 
 # 使用正确的国际化方法
 _ = i18n_manager.get_text
+
+
+class UpdateCheckThread(QThread):
+    """在后台线程执行更新检查
+
+    check_update() 会同步发多个 HTTP 请求（每个超时 5 秒），在 UI 线程调用
+    时启动阶段会整窗卡住十几秒。
+    """
+
+    def __init__(self, manager):
+        super().__init__()
+        self._manager = manager
+
+    def run(self):
+        try:
+            self._manager.check_update()
+        except Exception as e:
+            logger.error(f"检查更新线程异常: {str(e)}")
+            self._manager.check_update_complete.emit(False, str(e))
 
 
 class UpdateManager(QObject):
@@ -48,6 +67,7 @@ class UpdateManager(QObject):
             self.is_manual_check = False  # 是否是手动检查
             self.is_downloading = False  # 添加下载状态标志
             self.update_notification_shown = False  # 添加标志位，表示是否已显示更新通知
+            self._check_thread = None  # 后台检查线程
             self.initialized = True
 
     def _get_installation_type(self):
@@ -816,12 +836,29 @@ class UpdateManager(QObject):
         """手动检查更新"""
         self.reset_check_state()  # 先重置状态
         self.is_manual_check = True  # 设置为手动检查
-        self.check_update()  # 开始检查更新
+        self.check_update_async()
 
     def auto_check_update(self):
         """自动检查更新"""
         self.reset_check_state()  # 先重置状态
-        self.check_update()
+        self.check_update_async()
+
+    def check_update_async(self):
+        """在后台线程检查更新，避免阻塞界面"""
+        if self._check_thread is not None and self._check_thread.isRunning():
+            logger.debug("更新检查正在进行中，忽略重复请求")
+            return
+        self._check_thread = UpdateCheckThread(self)
+        self._check_thread.finished.connect(self._on_check_thread_finished)
+        self._check_thread.start()
+
+    def _on_check_thread_finished(self):
+        """检查线程退出后释放对象"""
+        thread = self.sender()
+        if thread is self._check_thread:
+            self._check_thread = None
+        if thread:
+            thread.deleteLater()
 
     # def check_for_updates(self):
     #     """检查更新"""

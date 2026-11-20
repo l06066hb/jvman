@@ -889,18 +889,33 @@ class MainWindow(QMainWindow):
         self.update_jdk_menu()  # 更新托盘菜单
         self.update_current_version_display()  # 更新当前版本显示
 
+    def _finish_manual_check(self):
+        """一次检查结束（无论结果如何）后恢复设置页的检查按钮
+
+        原先只在「手动检查且已是最新版本」时恢复，断网、报错或发现新版本
+        时按钮会一直是灰的，只能重启程序。
+        """
+        self.update_manager.is_manual_check = False
+        if hasattr(self, "settings_tab"):
+            QTimer.singleShot(0, self.settings_tab._reset_update_button)
+
     def show_update_notification(self, update_info):
         """显示更新通知"""
+        manual = self.update_manager.is_manual_check
+
         # 如果已经有更新对话框在显示，就不要再显示新的
         if self.update_dialog is not None and not self.update_dialog.isHidden():
+            if manual:
+                self._finish_manual_check()
             return
 
         # 如果不是手动检查且不是自动检查的第一次通知，则不显示
-        if (
-            not self.update_manager.is_manual_check
-            and self.update_manager.update_notification_shown
-        ):
+        if not manual and self.update_manager.update_notification_shown:
             return
+
+        # 发现新版本时不会发 check_update_complete，按钮要在这里恢复
+        if manual:
+            self._finish_manual_check()
 
         # 创建新的对话框前，确保旧的对话框被正确清理
         if self.update_dialog is not None:
@@ -931,17 +946,10 @@ class MainWindow(QMainWindow):
             message (str): 提示消息
         """
         # 只在手动检查更新且成功时显示"当前已是最新版本"的提示
-        if (
-            hasattr(self.update_manager, "is_manual_check")
-            and self.update_manager.is_manual_check
-        ):
-            if success and message == _("update.status.latest_version"):
-                QMessageBox.information(self, _("update.dialog.title"), message)
-                # 重置手动检查标志
-                self.update_manager.is_manual_check = False
-
-                # 使用 QTimer.singleShot 延迟执行按钮重置
-                QTimer.singleShot(0, self.settings_tab._reset_update_button)
+        manual = getattr(self.update_manager, "is_manual_check", False)
+        self._finish_manual_check()
+        if manual and success and message == _("update.status.latest_version"):
+            QMessageBox.information(self, _("update.dialog.title"), message)
 
     def manual_check_update(self):
         """手动检查更新"""
