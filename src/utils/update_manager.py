@@ -7,7 +7,6 @@ from loguru import logger
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
 import time
 import re
-from PyQt6.QtWidgets import QMessageBox
 
 from .config_manager import ConfigManager
 from .i18n_manager import i18n_manager
@@ -34,6 +33,33 @@ class UpdateCheckThread(QThread):
         except Exception as e:
             logger.error(f"检查更新线程异常: {str(e)}")
             self._manager.check_update_complete.emit(False, str(e))
+
+
+class UpdateDownloadThread(QThread):
+    """在后台线程下载更新包
+
+    download_update() 会同步读取几十 MB，原先在对话框里用
+    QTimer.singleShot 调用，实际仍跑在 UI 线程，下载期间整个窗口失去响应。
+    """
+
+    def __init__(self, manager, url, target_path, expected_hash=None):
+        super().__init__()
+        self._manager = manager
+        self._url = url
+        self._target_path = target_path
+        self._expected_hash = expected_hash
+
+    def run(self):
+        try:
+            self._manager.download_update(
+                self._url, self._target_path, self._expected_hash
+            )
+        except Exception as e:
+            logger.error(f"更新包下载线程异常: {str(e)}")
+            self._manager.is_downloading = False
+            self._manager.download_error.emit(
+                _("update.error.general").format(error=str(e))
+            )
 
 
 class UpdateManager(QObject):
@@ -68,6 +94,7 @@ class UpdateManager(QObject):
             self.is_downloading = False  # 添加下载状态标志
             self.update_notification_shown = False  # 添加标志位，表示是否已显示更新通知
             self._check_thread = None  # 后台检查线程
+            self._download_thread = None  # 后台下载线程
             self.initialized = True
 
     def _get_installation_type(self):
@@ -103,105 +130,221 @@ class UpdateManager(QObject):
             logger.warning(f"无法确定安装类型，默认使用便携版: {str(e)}")
             return "portable"
 
-    def _test_source_availability(self, source):
-        """测试更新源的可用性"""
-        try:
-            urls = self.config_manager.get(f"update.{source}", {})
-            if not urls or not urls.get("api_url"):
-                return False, float("inf"), None
+    def _get_candidate_sources(self):
+        """返回按优先级排列的更新源。
 
-            start_time = time.time()
-            response = requests.head(  # 使用 HEAD 请求替代 GET，更轻量
-                urls["api_url"],
-                timeout=self.config_manager.get("update.source_timeout", 5000) / 1000,
-                verify=True,
-            )
-            response_time = time.time() - start_time
+        配置里 update.platform 指定了某个源时仍然把它排在最前，但保留另一个
+        源兜底：Gitee 与 GitHub 的发布节奏并不一致，写死单一源时只要那个源
+        版本落后或临时不可用，用户就收不到更新。
+        """
+        configured = self.config_manager.get("update.platform", "auto")
+        sources = []
+        if configured in ("github", "gitee"):
+            sources.append(configured)
+        for source in ("github", "gitee"):
+            if source not in sources:
+                sources.append(source)
+        return sources
 
-            if response.status_code != 200:
-                return False, float("inf"), None  # 不返回具体错误，避免重复提示
+    def _get_source_urls(self, source):
+        """取某个源的 URL 配置，缺失时返回 None"""
+        urls = self.config_manager.get(f"update.{source}", {})
+        if not isinstance(urls, dict) or not urls.get("api_url"):
+            return None
+        raw_url = urls.get("raw_url", "")
+        return {
+            "source": source,
+            "api_url": urls.get("api_url", ""),
+            "raw_url": raw_url,
+            "download_url": urls.get("download_url", ""),
+            "releases_url": urls.get("releases_url", ""),
+            "changelog_url": f"{raw_url}/{self._get_changelog_path()}",
+        }
 
-            return True, response_time, None
-        except requests.exceptions.Timeout:
-            return False, float("inf"), None
-        except requests.exceptions.ConnectionError:
-            return False, float("inf"), None
-        except Exception as e:
-            return False, float("inf"), None
+    def _collect_release_candidates(self):
+        """查询各源的 latest release，返回可用结果与失败原因。
 
-    def _select_best_source(self):
-        """选择最佳更新源"""
-        # 获取配置的平台设置
-        platform = self.config_manager.get("update.platform", "auto")
-        if platform != "auto":
-            return platform, None
-
-        # 获取最后成功的源
-        last_success = self.config_manager.get("update.last_success_source")
-        if last_success:
-            # 先尝试最后成功的源
-            success, _, error = self._test_source_availability(last_success)
-            if success:
-                return last_success, None
-
-        # 测试所有源的可用性
-        sources = ["github", "gitee"]
-        max_retries = self.config_manager.get("update.source_retry", 2)
-        best_source = None
-        best_time = float("inf")
+        不再「测速选最快」：Gitee 的 latest 可能比 GitHub 旧一个版本，按延迟
+        选源会让用户永远看不到新版本。这里收集所有源的版本号，由调用方取最大
+        的那个。请求失败的原因会带回去，避免只提示一句「所有源均不可用」。
+        """
+        timeout = self.config_manager.get("update.source_timeout", 5000) / 1000
+        candidates = []
         errors = []
 
-        for source in sources:
-            source_error = None
-            for _ in range(max_retries):
-                success, response_time, error = self._test_source_availability(source)
-                if success:
-                    if response_time < best_time:
-                        best_source = source
-                        best_time = response_time
-                    break
-                source_error = error
-            if source_error:
-                errors.append(f"{source.title()}: {source_error}")
-
-        if best_source:
-            # 更新最后成功的源
-            self.config_manager.set("update.last_success_source", best_source)
-            self.config_manager.save()
-            return best_source, None
-
-        # 所有源都失败时，返回错误信息
-        error_msg = _("update.error.all_sources_failed").format(
-            details="\n".join(errors)
-        )
-        return None, error_msg
-
-    def _get_update_urls(self):
-        """获取更新相关的URL"""
-        try:
-            # 选择最佳源
-            platform, error = self._select_best_source()
-            if error:
-                return None, error
-
-            if not platform:
-                return None, _("update.error.no_available_source")
-
-            urls = self.config_manager.get(f"update.{platform}", {})
+        for source in self._get_candidate_sources():
+            urls = self._get_source_urls(source)
             if not urls:
-                return None, f"未找到平台 {platform} 的配置"
+                continue
+            if not self.security.validate_url(urls["api_url"]):
+                errors.append(f"{source}: invalid api url")
+                continue
+            try:
+                response = requests.get(
+                    urls["api_url"],
+                    headers=self._get_request_headers(),
+                    timeout=timeout,
+                    verify=True,
+                )
+                if response.status_code == 404:
+                    errors.append(f"{source}: {_('update.error.no_release')}")
+                    continue
+                if response.status_code != 200:
+                    errors.append(f"{source}: HTTP {response.status_code}")
+                    continue
 
-            result = {
-                "api_url": urls.get("api_url", ""),
-                "raw_url": urls.get("raw_url", ""),
-                "download_url": urls.get("download_url", ""),
-                "releases_url": urls.get("releases_url", ""),
-                "changelog_url": f"{urls.get('raw_url', '')}/{self.config_manager.get('update.changelog_path', '')}",
-            }
-            return result, None
+                latest = response.json()
+                tag = str(latest.get("tag_name") or "").strip()
+                version = tag.lstrip("vV")
+                if not version:
+                    errors.append(f"{source}: missing tag_name")
+                    continue
+                candidates.append((version, urls, latest))
+            except requests.exceptions.Timeout:
+                errors.append(f"{source}: {_('update.error.timeout')}")
+            except requests.exceptions.RequestException as e:
+                errors.append(f"{source}: {e}")
+            except Exception as e:
+                errors.append(f"{source}: {e}")
+
+        # 先比版本号；版本相同时优先 GitHub：它的 Release 资产最全，
+        # Gitee 上偶尔只建了 tag 却没传安装包。
+        candidates.sort(
+            key=lambda item: (
+                self._version_key(item[0]),
+                1 if item[1]["source"] == "github" else 0,
+            ),
+            reverse=True,
+        )
+        return candidates, errors
+
+    @staticmethod
+    def _version_key(version):
+        """把版本号转成可比较的元组，非数字后缀按 0 处理"""
+        parts = []
+        for chunk in str(version).lstrip("vV").split("."):
+            digits = ""
+            for char in chunk:
+                if char.isdigit():
+                    digits += char
+                else:
+                    break
+            parts.append(int(digits) if digits else 0)
+        return tuple(parts) if parts else (0,)
+
+    def _fetch_release_file_meta(self, urls, version, file_name):
+        """取目标包的体积与 sha256，缺失时返回 (None, None)。
+
+        release.json 是构建时生成的清单，作为 Release 附件上传，路径是
+        {download_url}/v{version}/release.json。早期实现拼的是 raw 仓库地址
+        加 tag（raw_url/v{version}/release.json），那个路径并不存在，导致
+        哈希校验从未真正生效。清单缺失时再退回构建脚本生成的 .sha256 文件。
+        """
+        timeout = self.config_manager.get("update.source_timeout", 5000) / 1000
+        release_dir = f"{urls['download_url']}/v{version}"
+
+        try:
+            response = requests.get(
+                f"{release_dir}/release.json", timeout=timeout, verify=True
+            )
+            if response.status_code == 200:
+                data = response.json()
+                for item in data.get("files", []):
+                    if item.get("name") == file_name:
+                        return item.get("size"), item.get("sha256")
+                logger.warning(f"release.json 中没有 {file_name} 的记录")
         except Exception as e:
-            logger.error(f"获取更新URL失败: {str(e)}")
-            return None, str(e)
+            logger.warning(f"读取 release.json 失败: {str(e)}")
+
+        try:
+            response = requests.get(
+                f"{release_dir}/{file_name}.sha256", timeout=timeout, verify=True
+            )
+            if response.status_code == 200:
+                token = (response.text.strip().split() or [""])[0]
+                if re.fullmatch(r"[0-9a-fA-F]{64}", token):
+                    return None, token.lower()
+        except Exception as e:
+            logger.warning(f"读取 {file_name}.sha256 失败: {str(e)}")
+
+        return None, None
+
+    def _build_update_info(self, latest_version, urls, latest):
+        """组装更新信息，返回 (update_info, error)"""
+        install_type = self._get_installation_type()
+        platform = self._get_platform()
+        arch = self._get_arch()
+
+        download_url = self._build_package_url(
+            urls["download_url"], latest_version, platform, arch, install_type
+        )
+        if not self.security.validate_url(download_url):
+            return None, _("update.error.invalid_api_url")
+
+        package_type = (
+            _("update.package_type.installer")
+            if install_type == "installer"
+            else _("update.package_type.portable")
+        )
+
+        file_name = os.path.basename(download_url)
+        file_size, sha256 = self._fetch_release_file_meta(
+            urls, latest_version, file_name
+        )
+        # 更新说明优先用解析出的「当前版本」段落：Release body 通常是整份
+        # CHANGELOG，直接展示会把所有历史版本都列出来。
+        changelog_content = self._get_changelog_content(urls, latest_version)
+        release_notes = changelog_content or latest.get("body") or ""
+
+        update_info = {
+            "version": latest_version,
+            "download_url": download_url,
+            "changelog": changelog_content,
+            "release_notes": release_notes,
+            "package_type": package_type,
+            "file_size": file_size,
+            "sha256": sha256,
+            "source": urls["source"],
+            "changelog_url": urls.get("changelog_url") or urls.get("releases_url"),
+        }
+
+        # 提供另一种安装形式的下载链接（便携版 <-> 安装版）
+        alt_install_type = "installer" if install_type == "portable" else "portable"
+        update_info["alternative_package"] = {
+            "url": self._build_package_url(
+                urls["download_url"],
+                latest_version,
+                platform,
+                arch,
+                alt_install_type,
+            ),
+            "type": (
+                _("update.package_type.installer")
+                if install_type == "portable"
+                else _("update.package_type.portable")
+            ),
+        }
+        return update_info, None
+
+    def _emit_check_failed(self, message):
+        """统一处理检查失败的提示与信号"""
+        if self.is_manual_check:
+            self.show_error.emit(_("update.dialog.title"), message)
+        self.check_update_complete.emit(False, message)
+
+    def _record_check_time(self):
+        """记录本次检查时间，供自动检查的间隔判断使用
+
+        早期版本只写了内存里的 last_check_time，配置里始终是 None，
+        于是每次启动都会重新检查。
+        """
+        now = datetime.now()
+        self.last_check_time = now
+        try:
+            self.config_manager.set("update.last_check_time", now.isoformat())
+            self.config_manager.save()
+        except Exception as e:
+            logger.warning(f"记录更新检查时间失败: {str(e)}")
 
     def _get_changelog_path(self, locale=None):
         """获取对应语言的更新日志路径"""
@@ -287,420 +430,188 @@ class UpdateManager(QObject):
             return None
 
     def check_update(self):
-        """检查更新"""
-        try:
-            # 获取更新相关的URL
-            urls, error = self._get_update_urls()
-            if error:
-                if self.is_manual_check:
-                    self.show_error.emit(_("update.dialog.title"), error)
-                self.check_update_complete.emit(False, error)
-                return
+        """检查更新（由后台线程调用）
 
-            # 验证URL
-            if not self.security.validate_url(urls["api_url"]):
-                error_msg = _("update.error.invalid_api_url")
-                if self.is_manual_check:
-                    self.show_error.emit(_("update.dialog.title"), error_msg)
-                self.check_update_complete.emit(False, error_msg)
-                return
-
-            try:
-                # 获取远程版本信息
-                response = requests.get(
-                    urls["api_url"],
-                    headers=self._get_request_headers(),
-                    timeout=self.config_manager.get("update.source_timeout", 5000)
-                    / 1000,
-                    verify=True,
-                )
-
-                if response.status_code != 200:
-                    error_msg = (
-                        _("update.error.no_release")
-                        if response.status_code == 404
-                        else _("update.error.request_failed").format(
-                            status=response.status_code
-                        )
-                    )
-                    if self.is_manual_check:
-                        self.show_error.emit(_("update.dialog.title"), error_msg)
-                    self.check_update_complete.emit(False, error_msg)
-                    return
-
-                latest = response.json()
-                latest_version = latest["tag_name"].lstrip("v")
-                current_version = self.config_manager.get("version")
-
-                if self._version_compare(latest_version, current_version) > 0:
-                    # 获取当前安装类型、平台与架构
-                    install_type = self._get_installation_type()
-                    platform = self._get_platform()
-                    arch = self._get_arch()
-
-                    # 构建下载URL
-                    download_url = self._build_package_url(
-                        urls["download_url"],
-                        latest_version,
-                        platform,
-                        arch,
-                        install_type,
-                    )
-                    if install_type == "installer":
-                        package_type = _("update.package_type.installer")
-                    else:
-                        package_type = _("update.package_type.portable")
-
-                    # 验证下载URL
-                    if not self.security.validate_url(download_url):
-                        self.check_update_complete.emit(
-                            False, _("update.error.invalid_api_url")
-                        )
-                        return
-
-                    # 获取发布信息
-                    release_info_url = (
-                        f"{urls['raw_url']}/v{latest_version}/release.json"
-                    )
-                    try:
-                        release_info_response = requests.get(
-                            release_info_url,
-                            verify=True,
-                            timeout=self.config_manager.get(
-                                "update.source_timeout", 5000
-                            )
-                            / 1000,
-                        )
-
-                        if release_info_response.status_code == 200:
-                            try:
-                                release_info = release_info_response.json()
-                                file_name = os.path.basename(download_url)
-                                file_info = next(
-                                    (
-                                        f
-                                        for f in release_info.get("files", [])
-                                        if f["name"] == file_name
-                                    ),
-                                    None,
-                                )
-
-                                # 获取当前语言的更新日志
-                                changelog_content = self._get_changelog_content(
-                                    urls, latest_version
-                                )
-
-                                update_info = {
-                                    "version": latest_version,
-                                    "download_url": download_url,
-                                    "changelog": changelog_content,
-                                    "release_notes": latest.get("body", ""),
-                                    "package_type": package_type,
-                                    "file_size": (
-                                        file_info["size"] if file_info else None
-                                    ),
-                                    "sha256": (
-                                        file_info["sha256"] if file_info else None
-                                    ),
-                                }
-
-                                # 添加其他版本的下载链接（如果当前是便携版则提供安装版链接，反之亦然）
-                                alt_install_type = (
-                                    "installer"
-                                    if install_type == "portable"
-                                    else "portable"
-                                )
-                                alternative_package = {
-                                    "url": self._build_package_url(
-                                        urls["download_url"],
-                                        latest_version,
-                                        platform,
-                                        arch,
-                                        alt_install_type,
-                                    ),
-                                    "type": (
-                                        _("update.package_type.installer")
-                                        if install_type == "portable"
-                                        else _("update.package_type.portable")
-                                    ),
-                                }
-                                update_info["alternative_package"] = alternative_package
-
-                                # 发送更新可用信号
-                                self.update_available.emit(update_info)
-                                self.update_notification_shown = True
-
-                                # 更新最后检查时间
-                                self.last_check_time = datetime.now()
-                                return
-
-                            except json.JSONDecodeError as e:
-                                logger.error(f"解析发布信息JSON失败: {str(e)}")
-                                self.check_update_complete.emit(
-                                    False, _("update.error.invalid_release_json")
-                                )
-                                return
-                            except Exception as e:
-                                logger.error(f"处理发布信息失败: {str(e)}")
-                                self.check_update_complete.emit(
-                                    False,
-                                    _("update.error.process_release_failed").format(
-                                        error=str(e)
-                                    ),
-                                )
-                                return
-                        else:
-                            # 如果无法获取release.json，仍然继续，只是没有文件大小和校验信息
-                            logger.warning(
-                                _("update.error.no_release_json").format(
-                                    status=release_info_response.status_code
-                                )
-                            )
-                            update_info = {
-                                "version": latest_version,
-                                "download_url": download_url,
-                                "changelog": self._get_changelog_content(
-                                    urls, latest_version
-                                ),
-                                "release_notes": latest.get("body", ""),
-                                "package_type": package_type,
-                            }
-
-                            # 添加其他版本的下载链接
-                            alt_install_type = (
-                                "installer"
-                                if install_type == "portable"
-                                else "portable"
-                            )
-                            alternative_package = {
-                                "url": self._build_package_url(
-                                    urls["download_url"],
-                                    latest_version,
-                                    platform,
-                                    arch,
-                                    alt_install_type,
-                                ),
-                                "type": (
-                                    _("update.package_type.installer")
-                                    if install_type == "portable"
-                                    else _("update.package_type.portable")
-                                ),
-                            }
-                            update_info["alternative_package"] = alternative_package
-
-                            # 发送更新可用信号
-                            self.update_available.emit(update_info)
-                            self.update_notification_shown = True
-
-                            # 更新最后检查时间
-                            self.last_check_time = datetime.now()
-                            return
-
-                    except requests.exceptions.RequestException as e:
-                        logger.warning(
-                            _("update.error.get_release_json_failed").format(
-                                error=str(e)
-                            )
-                        )
-                        # 如果无法获取release.json，仍然继续，只是没有文件大小和校验信息
-                        update_info = {
-                            "version": latest_version,
-                            "download_url": download_url,
-                            "changelog": self._get_changelog_content(
-                                urls, latest_version
-                            ),
-                            "release_notes": latest.get("body", ""),
-                            "package_type": package_type,
-                        }
-
-                        # 添加其他版本的下载链接
-                        alt_install_type = (
-                            "installer" if install_type == "portable" else "portable"
-                        )
-                        alternative_package = {
-                            "url": self._build_package_url(
-                                urls["download_url"],
-                                latest_version,
-                                platform,
-                                arch,
-                                alt_install_type,
-                            ),
-                            "type": (
-                                _("update.package_type.installer")
-                                if install_type == "portable"
-                                else _("update.package_type.portable")
-                            ),
-                        }
-                        update_info["alternative_package"] = alternative_package
-
-                        # 发送更新可用信号
-                        self.update_available.emit(update_info)
-                        self.update_notification_shown = True
-
-                        # 更新最后检查时间
-                        self.last_check_time = datetime.now()
-                        return
-
-                # 如果没有新版本，只在手动检查时发送信号
-                if self.is_manual_check:
-                    self.check_update_complete.emit(
-                        True, _("update.status.latest_version")
-                    )
-                    # 更新最后检查时间
-                    self.last_check_time = datetime.now()
-
-            except requests.exceptions.RequestException as e:
-                error_msg = _("update.status.check_failed").format(error=str(e))
-                if self.is_manual_check:
-                    self.show_error.emit(_("update.dialog.title"), error_msg)
-                self.check_update_complete.emit(False, error_msg)
-            except Exception as e:
-                error_msg = _("update.status.check_failed").format(error=str(e))
-                if self.is_manual_check:
-                    self.show_error.emit(_("update.dialog.title"), error_msg)
-                self.check_update_complete.emit(False, error_msg)
-
-        except Exception as e:
-            error_msg = _("update.status.process_failed").format(error=str(e))
-            if self.is_manual_check:
-                self.show_error.emit(_("update.dialog.title"), error_msg)
-            self.check_update_complete.emit(False, error_msg)
-
-    def download_update(self, url, target_path, expected_hash=None):
-        """下载更新
-
-        expected_hash 来自 release.json，提供时会校验下载结果；此前只比对
-        content-length，服务端被替换或链路被劫持时无法发现。
+        逐个查询候选源的 latest release，取版本号最大的一个：Gitee 的发布
+        可能落后于 GitHub，按延迟选源会漏掉新版本。
         """
         try:
-            # 如果已经在下载中，直接返回
+            current_version = str(self.config_manager.get("version") or "0")
+            candidates, errors = self._collect_release_candidates()
+
+            if not candidates:
+                details = "\n".join(errors) if errors else _(
+                    "update.error.no_available_source"
+                )
+                self._emit_check_failed(
+                    _("update.error.all_sources_failed").format(details=details)
+                )
+                return
+
+            latest_version, urls, latest = candidates[0]
+            if self._version_compare(latest_version, current_version) > 0:
+                update_info, error = self._build_update_info(
+                    latest_version, urls, latest
+                )
+                if error:
+                    self._emit_check_failed(error)
+                    return
+                logger.info(
+                    f"发现新版本 {latest_version}（{urls['source']}），"
+                    f"当前 {current_version}"
+                )
+                # 注意不要在这里置 update_notification_shown：本方法跑在
+                # 工作线程，update_available 是队列投递，等槽函数执行时标志位
+                # 已经是 True，自动检查的提示会被静默吞掉。
+                self.update_available.emit(update_info)
+            elif self.is_manual_check:
+                # 有新版本时走 update_available，这里只处理「已是最新」
+                self.check_update_complete.emit(
+                    True, _("update.status.latest_version")
+                )
+
+        except Exception as e:
+            logger.exception("检查更新失败")
+            self._emit_check_failed(
+                _("update.status.process_failed").format(error=str(e))
+            )
+        finally:
+            self._record_check_time()
+
+    def download_update_async(self, url, target_path, expected_hash=None):
+        """在后台线程下载更新包，返回是否真的启动"""
+        if self.is_downloading:
+            return False
+        if self._download_thread is not None and self._download_thread.isRunning():
+            logger.debug("更新包下载已在进行中，忽略重复请求")
+            return False
+
+        self._download_thread = UpdateDownloadThread(
+            self, url, target_path, expected_hash
+        )
+        self._download_thread.finished.connect(self._on_download_thread_finished)
+        self._download_thread.start()
+        return True
+
+    def _on_download_thread_finished(self):
+        """下载线程退出后释放对象"""
+        thread = self.sender()
+        if thread is self._download_thread:
+            self._download_thread = None
+        if thread:
+            thread.deleteLater()
+
+    def _abort_download(self, message):
+        """结束下载状态并发出错误信号"""
+        self.is_downloading = False
+        self.download_error.emit(message)
+        return False
+
+    def download_update(self, url, target_path, expected_hash=None):
+        """下载更新（同步实现，由 UpdateDownloadThread 调用）
+
+        expected_hash 来自 release.json / .sha256 附件，提供时会校验下载结果；
+        此前只比对 content-length，服务端被替换或链路被劫持时无法发现。
+        下载先写 .part 临时文件，校验通过后再原子替换，避免中途失败留下一个
+        看起来「已完成」的残缺安装包。
+        """
+        temp_path = f"{target_path}.part"
+        download_success = False
+        response = None
+
+        try:
             if self.is_downloading:
                 return False
 
             self.is_downloading = True
-
-            # 创建目标目录（如果不存在）
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
-
-            # 发送准备下载信号
             self.download_progress.emit(0)
 
-            # 使用流式下载
             response = requests.get(
                 url,
                 stream=True,
                 verify=True,
                 timeout=self.config_manager.get("update.source_timeout", 5000) / 1000,
             )
-
             if response.status_code != 200:
-                self.is_downloading = False
-                self.download_error.emit(
+                return self._abort_download(
                     _("update.error.download_failed").format(
                         status=response.status_code
                     )
                 )
-                return False
 
-            # 获取文件大小
             total_size = int(response.headers.get("content-length", 0))
-            if total_size == 0:
-                self.is_downloading = False
-                self.download_error.emit(_("update.error.no_size").format(url=url))
-                return False
+            if total_size <= 0:
+                logger.warning("更新包响应缺少 content-length，进度条将不显示百分比")
 
-            block_size = 8192  # 8KB
+            block_size = 256 * 1024
             downloaded = 0
-            last_progress_update = 0
-            last_progress_time = time.time()
-            update_interval = 0.1  # 最小进度更新间隔（秒）
+            last_progress_update = -1
+            last_progress_time = 0.0
 
-            with open(target_path, "wb") as f:
+            with open(temp_path, "wb") as f:
                 for data in response.iter_content(block_size):
-                    if not self.is_downloading:  # 检查是否取消下载
-                        response.close()
-                        try:
-                            os.remove(target_path)  # 删除未完成的文件
-                        except:
-                            pass
+                    if not self.is_downloading:
                         return False
+                    if not data:
+                        continue
 
-                    if data:
-                        downloaded += len(data)
-                        f.write(data)
+                    downloaded += len(data)
+                    f.write(data)
 
-                        # 计算进度
-                        current_progress = int((downloaded / total_size) * 100)
-                        current_time = time.time()
+                    if total_size <= 0:
+                        continue
+                    current_progress = min(99, int(downloaded * 100 / total_size))
+                    current_time = time.time()
+                    if (
+                        current_progress > last_progress_update
+                        and current_time - last_progress_time >= 0.1
+                    ):
+                        self.download_progress.emit(current_progress)
+                        last_progress_update = current_progress
+                        last_progress_time = current_time
 
-                        # 只在进度变化超过1%且时间间隔超过0.1秒时更新进度条
-                        if (
-                            current_progress > last_progress_update
-                            and current_time - last_progress_time >= update_interval
-                        ):
-                            self.download_progress.emit(current_progress)
-                            last_progress_update = current_progress
-                            last_progress_time = current_time
-
-            # 验证下载是否完整
-            if downloaded != total_size:
+            if downloaded == 0:
+                return self._abort_download(_("update.error.incomplete"))
+            if total_size > 0 and downloaded != total_size:
                 logger.error(
                     f"下载不完整: 已下载 {downloaded} 字节，总大小 {total_size} 字节"
                 )
-                self.is_downloading = False
-                self.download_error.emit(_("update.error.incomplete"))
-                try:
-                    os.remove(target_path)  # 删除不完整的文件
-                except Exception as e:
-                    logger.error(f"删除不完整文件失败: {str(e)}")
-                return False
+                return self._abort_download(_("update.error.incomplete"))
 
-            # 校验文件哈希（release.json 提供 sha256 时）
             if expected_hash and not self.security.verify_file_hash(
-                target_path, expected_hash
+                temp_path, expected_hash
             ):
                 logger.error("更新包哈希校验失败，已删除下载的文件")
-                self.is_downloading = False
-                self.download_error.emit(_("update.error.hash_mismatch"))
-                try:
-                    os.remove(target_path)
-                except Exception as e:
-                    logger.error(f"删除校验失败的文件失败: {str(e)}")
-                return False
+                return self._abort_download(_("update.error.hash_mismatch"))
 
-            # 发送100%进度
-            self.download_progress.emit(100)
+            os.replace(temp_path, target_path)
+            download_success = True
             self.is_downloading = False
+            self.download_progress.emit(100)
             self.download_complete.emit(target_path)
             return True
 
         except requests.exceptions.Timeout:
-            self.is_downloading = False
-            self.download_error.emit(_("update.error.timeout"))
-            return False
+            return self._abort_download(_("update.error.timeout"))
         except requests.exceptions.ConnectionError:
-            self.is_downloading = False
-            self.download_error.emit(_("update.error.connection"))
-            return False
+            return self._abort_download(_("update.error.connection"))
         except Exception as e:
-            self.is_downloading = False
-            self.download_error.emit(_("update.error.general").format(error=str(e)))
-            return False
+            return self._abort_download(
+                _("update.error.general").format(error=str(e))
+            )
         finally:
-            # 清理资源
+            self.is_downloading = False
             try:
-                if "response" in locals():
+                if response is not None:
                     response.close()
             except Exception as e:
                 logger.error(f"清理下载资源失败: {str(e)}")
-
-            # 如果下载失败，尝试删除不完整的文件
-            if "downloaded" in locals() and "total_size" in locals():
-                if downloaded != total_size and os.path.exists(target_path):
-                    try:
-                        os.remove(target_path)
-                    except:
-                        pass
+            if not download_success and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except Exception as e:
+                    logger.error(f"清理未完成的更新包失败: {str(e)}")
 
     def cancel_download(self):
         """取消下载"""
@@ -709,10 +620,10 @@ class UpdateManager(QObject):
             self.download_error.emit(_("update.error.cancelled"))
 
     def _version_compare(self, ver1, ver2):
-        """比较版本号"""
+        """比较版本号，支持 1.0.13 / v1.0.13 / 1.0.13-rc1 等形式"""
         try:
-            v1 = [int(x) for x in ver1.split(".")]
-            v2 = [int(x) for x in ver2.split(".")]
+            v1 = self._version_key(ver1)
+            v2 = self._version_key(ver2)
             return (v1 > v2) - (v1 < v2)
         except Exception:
             return 0
@@ -783,13 +694,18 @@ class UpdateManager(QObject):
         }
 
     def _get_request_headers(self):
-        """获取请求头"""
+        """获取请求头
+
+        不要声明 br：requests 只有在装了 brotli 时才能解压，显式写进
+        Accept-Encoding 会让服务端返回 Brotli 压缩体，response.json()
+        拿到的是没解压的字节，直接解析失败。
+        """
         browser_info = self._get_random_user_agent()
         return {
             "Accept": "application/json,application/vnd.github.v3+json",
             "User-Agent": browser_info["user_agent"],
             "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "gzip, deflate, br",
+            "Accept-Encoding": "gzip, deflate",
             "Connection": "keep-alive",
             "Cache-Control": "no-cache",
             "Pragma": "no-cache",
@@ -801,20 +717,8 @@ class UpdateManager(QObject):
             "Sec-Fetch-Site": "same-site",
         }
 
-    def get_update_check_interval(self):
-        """获取更新检查间隔（小时）"""
-        return self.config_manager.get("update.check_interval", 24)
-
-    def should_check_update(self, last_check_time):
-        """判断是否应该检查更新"""
-        if not last_check_time:
-            return True
-
-        interval = timedelta(hours=self.get_update_check_interval())
-        return datetime.now() - last_check_time > interval
-
     def should_check_updates(self):
-        """检查是否应该检查更新"""
+        """是否应该执行自动检查"""
         try:
             # 检查是否启用了自动更新
             if not self.config_manager.get("update.auto_check", True):
@@ -826,17 +730,25 @@ class UpdateManager(QObject):
             if last_check:
                 try:
                     last_check = datetime.fromisoformat(last_check)
-                    # 获取检查间隔（小时）
-                    interval = self.config_manager.get("update.check_interval", 24)
-                    # 如果距离上次检查时间不足间隔时间，则不检查
-                    if datetime.now() - last_check < timedelta(hours=interval):
-                        logger.debug(
-                            "Less than {} hours since last check".format(interval)
-                        )
-                        return False
-                except ValueError:
+                except (TypeError, ValueError):
                     logger.warning(_("log.warning.invalid_check_time"))
                     return True
+
+                # 配置里是秒（86400 = 一天）；早期代码按小时解释，
+                # 24 会被当成 24 小时、86400 会被当成 9.8 年。
+                interval_seconds = self.config_manager.get(
+                    "update.check_interval", 24 * 3600
+                )
+                try:
+                    interval_seconds = int(interval_seconds)
+                except (TypeError, ValueError):
+                    interval_seconds = 24 * 3600
+                if 0 < interval_seconds < 3600:
+                    interval_seconds *= 3600
+
+                if datetime.now() - last_check < timedelta(seconds=interval_seconds):
+                    logger.debug(f"距离上次检查不足 {interval_seconds} 秒，跳过")
+                    return False
 
             return True
         except Exception as e:
@@ -844,10 +756,13 @@ class UpdateManager(QObject):
             return False
 
     def reset_check_state(self):
-        """重置检查状态"""
+        """重置检查状态
+
+        不要重置 is_downloading：自动检查是定时触发的，如果它顺手清掉下载
+        标志，正在进行的更新包下载会在下一次循环里被当成「已取消」。
+        """
         self.is_manual_check = False
         self.update_notification_shown = False
-        self.is_downloading = False
 
     def manual_check_update(self):
         """手动检查更新"""
@@ -877,106 +792,40 @@ class UpdateManager(QObject):
         if thread:
             thread.deleteLater()
 
-    # def check_for_updates(self):
-    #     """检查更新"""
-    #     try:
-    #         # 获取更新 URL
-    #         urls, error = self._get_update_urls()
-    #         if error:
-    #             logger.error(error)
-    #             return False
-
-    #         # 更新上次检查时间
-    #         self.config_manager.set(
-    #             "update.last_check_time", datetime.now().isoformat()
-    #         )
-    #         self.config_manager.save()
-
-    #         # 执行更新检查
-    #         self.check_update()
-    #         return True
-    #     except Exception as e:
-    #         logger.error(_("log.error.check_update_failed").format(error=str(e)))
-    #         return False
-
-    def _get_error_message(self, error):
-        """获取错误信息"""
-        if isinstance(error, requests.exceptions.ConnectionError):
-            return _("update.error.connection_failed")
-        elif isinstance(error, requests.exceptions.Timeout):
-            return _("update.error.timeout")
-        elif isinstance(error, requests.exceptions.RequestException):
-            return _("update.error.request_failed").format(error=str(error))
-        elif isinstance(error, json.JSONDecodeError):
-            return _("update.error.json_decode_failed")
-        else:
-            return _("update.error.unknown").format(error=str(error))
-
-    def _compare_versions(self, latest_version, current_version):
-        """比较版本号，如果latest_version大于current_version返回True"""
-
-        def version_to_tuple(v):
-            # 移除版本号中的'v'前缀
-            v = v.lower().lstrip("v")
-            # 处理预发布版本
-            if "-" in v:
-                v, pre = v.split("-", 1)
-                # 预发布版本号小于正式版本
-                v_parts = list(map(int, v.split(".")))
-                return tuple(v_parts + [-1])
-            # 将版本号分割为数字列表
-            return tuple(map(int, v.split(".")))
-
-        try:
-            return version_to_tuple(latest_version) > version_to_tuple(current_version)
-        except Exception as e:
-            logger.error(_("log.error.compare_version_failed").format(error=str(e)))
-            return False
-
     def get_update_save_path(self):
-        """获取更新文件保存路径"""
-        try:
-            if getattr(sys, "frozen", False):
-                # 如果是打包后的环境
-                base_path = os.path.dirname(sys.executable)
-            else:
-                # 如果是开发环境
-                base_path = os.path.dirname(
+        """获取更新文件保存路径
+
+        优先放在程序目录（便携版替换后可直接覆盖），不可写时退回用户主目录。
+        便携版经常被放在 Program Files 之类只读位置，原实现直接抛
+        PermissionError，用户只能看到一句「没有写入权限」。
+        """
+        if getattr(sys, "frozen", False):
+            app_updates = os.path.join(os.path.dirname(sys.executable), "updates")
+        else:
+            app_updates = os.path.join(
+                os.path.dirname(
                     os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-                )
+                ),
+                "updates",
+            )
 
-            updates_dir = os.path.join(base_path, "updates")
-
-            # 确保目录存在
-            os.makedirs(updates_dir, exist_ok=True)
-
-            # 检查写入权限
-            test_file = os.path.join(updates_dir, ".test")
+        last_error = None
+        for updates_dir in (
+            app_updates,
+            os.path.join(os.path.expanduser("~"), ".jvman", "updates"),
+        ):
             try:
+                os.makedirs(updates_dir, exist_ok=True)
+                test_file = os.path.join(updates_dir, ".write_test")
                 with open(test_file, "w") as f:
                     f.write("test")
                 os.remove(test_file)
+                return updates_dir
             except Exception as e:
-                logger.error(_("log.error.update_dir_permission").format(error=str(e)))
-                raise PermissionError(_("update.error.no_permission"))
+                last_error = e
+                logger.warning(f"更新目录不可写，改用备用位置: {updates_dir} ({e})")
 
-            return updates_dir
-        except Exception as e:
-            logger.error(_("log.error.get_update_path_failed").format(error=str(e)))
-            raise
-
-    def _get_version_changes(self, config, version):
-        """从changelog中获取指定版本的更新说明"""
-        try:
-            changelog = config.get("changelog", [])
-            for entry in changelog:
-                if entry.get("version") == version:
-                    changes = entry.get("changes", [])
-                    if isinstance(changes, list):
-                        return _("update.changes.list").format(
-                            changes="\n".join(f"- {change}" for change in changes)
-                        )
-                    return str(changes)
-            return _("update.changes.no_details")
-        except Exception:
-            return _("update.changes.no_details")
+        logger.error(
+            _("log.error.get_update_path_failed").format(error=str(last_error))
+        )
+        raise PermissionError(_("update.error.no_permission"))

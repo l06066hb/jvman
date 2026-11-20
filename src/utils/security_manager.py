@@ -32,9 +32,16 @@ class SecurityManager:
             if parsed.scheme not in ["https"]:
                 raise ValueError("仅允许 HTTPS 协议")
 
-            # 检查域名是否在白名单中
+            # 检查域名是否在白名单中（含子域名：api.github.com 属于 github.com）
             allowed_domains = self.config_manager.get("update.allowed_domains", [])
-            if parsed.netloc not in allowed_domains:
+            host = (parsed.netloc or "").split(":")[0].lower()
+            allowed = False
+            for domain in allowed_domains:
+                domain = str(domain).lower().strip()
+                if domain and (host == domain or host.endswith("." + domain)):
+                    allowed = True
+                    break
+            if not allowed:
                 raise ValueError("域名不在白名单中")
 
             # 检查 URL 是否包含危险字符

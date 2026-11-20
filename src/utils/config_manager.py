@@ -1,6 +1,8 @@
 import os
 import json
 import time
+import threading
+from functools import wraps
 from loguru import logger
 import sys
 import re
@@ -14,6 +16,22 @@ if platform.system() == "Windows":
 # 读取却查 "JVMan"，导致状态永远显示为未启用。
 AUTO_START_VALUE_NAME = "JVMan"
 AUTO_START_LEGACY_VALUE_NAMES = ("JDK Version Manager",)
+
+
+def _locked(method):
+    """用实例锁串行化配置读写
+
+    更新检查线程会写 last_check_time 并落盘，UI 线程同时可能保存设置；
+    两个线程一起 json.dump 同一个 dict 会抛 "dictionary changed size during
+    iteration"，共用同一个 .tmp 文件名也会互相覆盖。
+    """
+
+    @wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
 
 
 def get_app_root():
@@ -35,6 +53,7 @@ class ConfigManager:
 
     def __init__(self):
         if not hasattr(self, "initialized"):
+            self._lock = threading.RLock()
             self.user_config = {}  # 用户配置
             self.app_config = {}  # 程序配置
             self.user_config_file = self._get_user_config_file()
@@ -127,6 +146,7 @@ class ConfigManager:
         except Exception as e:
             logger.error(f"备份损坏的配置文件失败: {str(e)}")
 
+    @_locked
     def save(self):
         """保存用户配置
 
@@ -192,6 +212,7 @@ class ConfigManager:
                 return "cyan"
             return default
 
+    @_locked
     def set(self, key, value):
         """设置用户配置项"""
         try:
