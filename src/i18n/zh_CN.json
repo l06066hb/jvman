@@ -916,7 +916,8 @@
             "general": "更新失败：{error}",
             "incomplete": "下载的文件不完整",
             "install_failed": "安装更新失败：{error}",
-            "unknown": "未知的更新错误：{error}"
+            "unknown": "未知的更新错误：{error}",
+            "hash_mismatch": "更新包校验失败，已删除下载的文件。请重试或手动下载。"
         },
         "changes": {
             "no_details": "暂无更新说明",

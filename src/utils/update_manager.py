@@ -566,8 +566,12 @@ class UpdateManager(QObject):
                 self.show_error.emit(_("update.dialog.title"), error_msg)
             self.check_update_complete.emit(False, error_msg)
 
-    def download_update(self, url, target_path):
-        """下载更新"""
+    def download_update(self, url, target_path, expected_hash=None):
+        """下载更新
+
+        expected_hash 来自 release.json，提供时会校验下载结果；此前只比对
+        content-length，服务端被替换或链路被劫持时无法发现。
+        """
         try:
             # 如果已经在下载中，直接返回
             if self.is_downloading:
@@ -649,6 +653,19 @@ class UpdateManager(QObject):
                     os.remove(target_path)  # 删除不完整的文件
                 except Exception as e:
                     logger.error(f"删除不完整文件失败: {str(e)}")
+                return False
+
+            # 校验文件哈希（release.json 提供 sha256 时）
+            if expected_hash and not self.security.verify_file_hash(
+                target_path, expected_hash
+            ):
+                logger.error("更新包哈希校验失败，已删除下载的文件")
+                self.is_downloading = False
+                self.download_error.emit(_("update.error.hash_mismatch"))
+                try:
+                    os.remove(target_path)
+                except Exception as e:
+                    logger.error(f"删除校验失败的文件失败: {str(e)}")
                 return False
 
             # 发送100%进度

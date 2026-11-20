@@ -964,7 +964,9 @@ class MainWindow(QMainWindow):
             save_path = os.path.join(save_dir, f"update_v{update_info['version']}.zip")
 
             # 开始下载
-            self.update_manager.download_update(download_url, save_path)
+            self.update_manager.download_update(
+                download_url, save_path, update_info.get("sha256")
+            )
         except Exception as e:
             QMessageBox.warning(
                 self,

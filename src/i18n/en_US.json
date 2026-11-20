@@ -1051,7 +1051,8 @@
             "general": "Update failed: {error}",
             "incomplete": "The downloaded file is incomplete",
             "install_failed": "Failed to install the update: {error}",
-            "no_size": "Unable to get the file size from {url}"
+            "no_size": "Unable to get the file size from {url}",
+            "hash_mismatch": "The update package failed verification and was deleted. Please retry or download it manually."
         },
         "changes": {
             "no_details": "No update details available",
