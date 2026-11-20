@@ -1,5 +1,6 @@
 import os
 import json
+import re
 import requests
 from loguru import logger
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
@@ -389,6 +390,18 @@ class JDKDownloader(QObject):
     def get_version_source(self):
         """返回当前版本清单来源：api 或 builtin。"""
         return self.version_source
+
+    def get_version_status(self):
+        """返回界面要显示的清单状态：checking / live / offline
+
+        切换发行商时会重绘列表，如果此时一律写 "checking"，同步其实早已
+        结束的界面会一直停在「正在检查最新版本」。
+        """
+        with self._versions_lock:
+            payload = self._last_update_payload
+            if payload is None:
+                return "checking"
+            return "live" if payload.get("source") == "api" else "offline"
 
     def refresh_versions_from_upstream(self):
         """手动刷新：重新拉取上游清单，完成后发 versions_updated 信号。
@@ -939,6 +952,71 @@ class JDKDownloader(QObject):
             logger.error(_("downloader.log.error.info_failed").format(error=str(e)))
             return None
 
+    @staticmethod
+    def _probe_url(url, timeout=8):
+        """确认链接确实可下载：只取首字节，不为了探测把整个包拉下来"""
+        try:
+            response = requests.get(
+                url,
+                timeout=timeout,
+                stream=True,
+                allow_redirects=True,
+                headers={"Range": "bytes=0-0"},
+            )
+            status = response.status_code
+            response.close()
+            return status in (200, 206)
+        except Exception:
+            return False
+
+    def _resolve_openjdk_archive(self, version, os_name, arch, ext):
+        """按主版本从 jdk.java.net 归档页解析最新的 GA 构建链接"""
+        try:
+            response = requests.get("https://jdk.java.net/archive/", timeout=8)
+            if response.status_code != 200:
+                return None
+            pattern = re.compile(
+                rf"https://download\.java\.net/java/GA/jdk{re.escape(version)}"
+                rf"(?:\.\d+)*/[^\"']*?/GPL/openjdk-{re.escape(version)}"
+                rf"(?P<patch>(?:\.\d+)*)_{re.escape(os_name)}-{re.escape(arch)}"
+                rf"_bin\.{re.escape(ext)}"
+            )
+            best = None
+            for match in pattern.finditer(response.text):
+                key = tuple(
+                    int(part) for part in match.group("patch").split(".") if part.isdigit()
+                )
+                if best is None or key > best[0]:
+                    best = (key, match.group(0))
+            if best:
+                logger.debug(f"OpenJDK {version} 归档解析到 {best[1]}")
+                return best[1]
+        except Exception as e:
+            logger.warning(f"解析 OpenJDK {version} 归档链接失败: {str(e)}")
+        return None
+
+    def _resolve_openjdk_ea(self, version, os_name, arch, ext):
+        """从 jdk.java.net/{version} 页面取链接
+
+        当前 GA 版本页面给的是 GA 目录，尚未 GA 的给 early_access 目录，
+        两种都要认。
+        """
+        try:
+            response = requests.get(f"https://jdk.java.net/{version}", timeout=8)
+            if response.status_code != 200:
+                return None
+            pattern = re.compile(
+                rf"https://download\.java\.net/java/(?:early_access|GA)/jdk{re.escape(version)}"
+                rf"/[^\"']*?/GPL/openjdk-{re.escape(version)}[^\"']*?"
+                rf"_{re.escape(os_name)}-{re.escape(arch)}_bin\.{re.escape(ext)}"
+            )
+            match = pattern.search(response.text)
+            if match:
+                return match.group(0)
+        except Exception as e:
+            logger.warning(f"解析 OpenJDK {version} EA 链接失败: {str(e)}")
+        return None
+
     def _get_download_link(self, vendor, version):
         """获取官方下载链接"""
         try:
@@ -985,127 +1063,62 @@ class JDKDownloader(QObject):
                     "8": f"https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u402-b06/OpenJDK8U-jdk_{arch}_{os_name}_hotspot_8u402b06.{ext}",
                 }
 
-                # 如果版本不在映射表中，尝试获取最新链接
-                if version not in version_map:
-                    try:
-                        # 1. 先检查是否有 EA（早期访问）版本
-                        ea_url = f"https://jdk.java.net/{version}"
-                        response = requests.get(ea_url, timeout=5)
-                        if response.status_code == 200:
-                            # 从页面解析实际下载链接
-                            import re
+                # 映射表是 2024 年的快照，补丁版本和目录 hash 会随发版变化
+                # （jdk17.0.10 / jdk23 的目录已经 404）。先探测表内链接，
+                # 失效时回退 Temurin：jdk.java.net 只托管当前 GA，17 页面已
+                # 明确标注 superseded，archive 里也只到 17.0.2。
+                candidate = version_map.get(version)
+                if candidate and self._probe_url(candidate):
+                    return candidate
 
-                            patterns = [
-                                f'https://download\\.java\\.net/java/early_access/jdk{version}/[^"]+?/GPL/openjdk-{version}-ea\\+[^"]+?_{os_name}-{arch}_bin\\.{ext}',
-                                f'https://download\\.java\\.net/java/early_access/jdk{version}/[^"]+?/GPL/openjdk-{version}\\+[^"]+?_{os_name}-{arch}_bin\\.{ext}',
-                                f'https://download\\.java\\.net/java/GA/jdk{version}[^"]+?/GPL/openjdk-{version}[^"]+?_{os_name}-{arch}_bin\\.{ext}',
-                                f'https://download\\.java\\.net/java/GA/jdk{version}[^"]+?/binaries/openjdk-{version}[^"]+?_{os_name}-{arch}_bin\\.{ext}',
-                            ]
+                fallback = self._get_temurin_download_url(version)
+                if fallback:
+                    logger.warning(
+                        f"OpenJDK {version} 官方构建不可用，已回退到 Temurin"
+                    )
+                    return fallback
 
-                            for pattern in patterns:
-                                match = re.search(pattern, response.text)
-                                if match:
-                                    # 更新版本映射表
-                                    version_map[version] = match.group(0)
-                                    return match.group(0)
+                resolved = self._resolve_openjdk_archive(version, os_name, arch, ext)
+                if resolved and self._probe_url(resolved):
+                    return resolved
 
-                        # 2. 如果没有 EA 版本，检查正式发布版本
-                        ga_url = f"https://jdk.java.net/archive/"
-                        response = requests.get(ga_url, timeout=5)
-                        if response.status_code == 200:
-                            patterns = [
-                                f'https://download\\.java\\.net/java/GA/jdk{version}[^"]+?/GPL/openjdk-{version}[^"]+?_{os_name}-{arch}_bin\\.{ext}',
-                                f'https://download\\.java\\.net/java/GA/jdk{version}[^"]+?/binaries/openjdk-{version}[^"]+?_{os_name}-{arch}_bin\\.{ext}',
-                            ]
+                ea_link = self._resolve_openjdk_ea(version, os_name, arch, ext)
+                if ea_link and self._probe_url(ea_link):
+                    return ea_link
 
-                            for pattern in patterns:
-                                match = re.search(pattern, response.text)
-                                if match:
-                                    # 更新版本映射表
-                                    version_map[version] = match.group(0)
-                                    return match.group(0)
-
-                        # 3. 如果都没有找到，尝试使用 Eclipse Temurin
-                        logger.warning(
-                            _("downloader.log.warning.use_temurin").format(
-                                version=version
-                            )
-                        )
-                        temurin_url = f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot"
-                        params = {
-                            "architecture": arch,
-                            "image_type": "jdk",
-                            "os": self._get_adoptium_os_name(),
-                            "vendor": "eclipse",
-                            "page_size": 1,
-                        }
-                        temurin_response = requests.get(
-                            temurin_url, params=params, timeout=5
-                        )
-                        if temurin_response.status_code == 200:
-                            data = temurin_response.json()
-                            if data and len(data) > 0:
-                                binary = data[0].get("binary")
-                                if binary:
-                                    link = binary.get("package", {}).get("link")
-                                    if link:
-                                        # 更新版本映射表
-                                        version_map[version] = link
-                                        return link
-                    except Exception as e:
-                        logger.error(
-                            _("downloader.log.error.check_link_failed").format(
-                                version=version, error=str(e)
-                            )
-                        )
-
-                return version_map.get(version)
+                if candidate:
+                    logger.warning(f"OpenJDK {version} 没有可用的官方构建链接")
+                return None
 
             elif vendor == "Eclipse Temurin (Adoptium)":
-                # Eclipse Temurin 下载链接
+                # 本地映射只作离线兜底：补丁版本号会过期，且 macOS 的文件
+                # 名段是 mac（平台标识是 macos），照搬平台标识会拼出 404。
+                temurin_os = "mac" if is_macos else os_name
                 version_map = {
-                    "23": f"https://github.com/adoptium/temurin23-binaries/releases/download/jdk-23-ea+36/OpenJDK23U-jdk_{arch}_{os_name}_hotspot_ea_23-0-36.{ext}",
-                    "22": f"https://github.com/adoptium/temurin22-binaries/releases/download/jdk-22%2B36/OpenJDK22U-jdk_{arch}_{os_name}_hotspot_22_36.{ext}",
-                    "21": f"https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.2%2B13/OpenJDK21U-jdk_{arch}_{os_name}_hotspot_21.0.2_13.{ext}",
-                    "20": f"https://github.com/adoptium/temurin20-binaries/releases/download/jdk-20.0.2%2B9/OpenJDK20U-jdk_{arch}_{os_name}_hotspot_20.0.2_9.{ext}",
-                    "19": f"https://github.com/adoptium/temurin19-binaries/releases/download/jdk-19.0.2%2B7/OpenJDK19U-jdk_{arch}_{os_name}_hotspot_19.0.2_7.{ext}",
-                    "18": f"https://github.com/adoptium/temurin18-binaries/releases/download/jdk-18.0.2.1%2B1/OpenJDK18U-jdk_{arch}_{os_name}_hotspot_18.0.2.1_1.{ext}",
-                    "17": f"https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.10%2B7/OpenJDK17U-jdk_{arch}_{os_name}_hotspot_17.0.10_7.{ext}",
-                    "16": f"https://github.com/adoptium/temurin16-binaries/releases/download/jdk-16.0.2%2B7/OpenJDK16U-jdk_{arch}_{os_name}_hotspot_16.0.2_7.{ext}",
-                    "15": f"https://github.com/adoptium/temurin15-binaries/releases/download/jdk-15.0.2%2B7/OpenJDK15U-jdk_{arch}_{os_name}_hotspot_15.0.2_7.{ext}",
-                    "14": f"https://github.com/adoptium/temurin14-binaries/releases/download/jdk-14.0.2%2B12/OpenJDK14U-jdk_{arch}_{os_name}_hotspot_14.0.2_12.{ext}",
-                    "13": f"https://github.com/adoptium/temurin13-binaries/releases/download/jdk-13.0.2%2B8/OpenJDK13U-jdk_{arch}_{os_name}_hotspot_13.0.2_8.{ext}",
-                    "12": f"https://github.com/adoptium/temurin12-binaries/releases/download/jdk-12.0.2%2B10/OpenJDK12U-jdk_{arch}_{os_name}_hotspot_12.0.2_10.{ext}",
-                    "11": f"https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.22%2B7/OpenJDK11U-jdk_{arch}_{os_name}_hotspot_11.0.22_7.{ext}",
-                    "10": f"https://github.com/adoptium/temurin10-binaries/releases/download/jdk-10.0.2%2B13.1/OpenJDK10U-jdk_{arch}_{os_name}_hotspot_10.0.2_13.{ext}",
-                    "9": f"https://github.com/adoptium/temurin9-binaries/releases/download/jdk-9.0.4%2B11/OpenJDK9U-jdk_{arch}_{os_name}_hotspot_9.0.4_11.{ext}",
-                    "8": f"https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u402-b06/OpenJDK8U-jdk_{arch}_{os_name}_hotspot_8u402b06.{ext}",
+                    "23": f"https://github.com/adoptium/temurin23-binaries/releases/download/jdk-23-ea+36/OpenJDK23U-jdk_{arch}_{temurin_os}_hotspot_ea_23-0-36.{ext}",
+                    "22": f"https://github.com/adoptium/temurin22-binaries/releases/download/jdk-22%2B36/OpenJDK22U-jdk_{arch}_{temurin_os}_hotspot_22_36.{ext}",
+                    "21": f"https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.2%2B13/OpenJDK21U-jdk_{arch}_{temurin_os}_hotspot_21.0.2_13.{ext}",
+                    "20": f"https://github.com/adoptium/temurin20-binaries/releases/download/jdk-20.0.2%2B9/OpenJDK20U-jdk_{arch}_{temurin_os}_hotspot_20.0.2_9.{ext}",
+                    "19": f"https://github.com/adoptium/temurin19-binaries/releases/download/jdk-19.0.2%2B7/OpenJDK19U-jdk_{arch}_{temurin_os}_hotspot_19.0.2_7.{ext}",
+                    "18": f"https://github.com/adoptium/temurin18-binaries/releases/download/jdk-18.0.2.1%2B1/OpenJDK18U-jdk_{arch}_{temurin_os}_hotspot_18.0.2.1_1.{ext}",
+                    "17": f"https://github.com/adoptium/temurin17-binaries/releases/download/jdk-17.0.10%2B7/OpenJDK17U-jdk_{arch}_{temurin_os}_hotspot_17.0.10_7.{ext}",
+                    "16": f"https://github.com/adoptium/temurin16-binaries/releases/download/jdk-16.0.2%2B7/OpenJDK16U-jdk_{arch}_{temurin_os}_hotspot_16.0.2_7.{ext}",
+                    "15": f"https://github.com/adoptium/temurin15-binaries/releases/download/jdk-15.0.2%2B7/OpenJDK15U-jdk_{arch}_{temurin_os}_hotspot_15.0.2_7.{ext}",
+                    "14": f"https://github.com/adoptium/temurin14-binaries/releases/download/jdk-14.0.2%2B12/OpenJDK14U-jdk_{arch}_{temurin_os}_hotspot_14.0.2_12.{ext}",
+                    "13": f"https://github.com/adoptium/temurin13-binaries/releases/download/jdk-13.0.2%2B8/OpenJDK13U-jdk_{arch}_{temurin_os}_hotspot_13.0.2_8.{ext}",
+                    "12": f"https://github.com/adoptium/temurin12-binaries/releases/download/jdk-12.0.2%2B10/OpenJDK12U-jdk_{arch}_{temurin_os}_hotspot_12.0.2_10.{ext}",
+                    "11": f"https://github.com/adoptium/temurin11-binaries/releases/download/jdk-11.0.22%2B7/OpenJDK11U-jdk_{arch}_{temurin_os}_hotspot_11.0.22_7.{ext}",
+                    "10": f"https://github.com/adoptium/temurin10-binaries/releases/download/jdk-10.0.2%2B13.1/OpenJDK10U-jdk_{arch}_{temurin_os}_hotspot_10.0.2_13.{ext}",
+                    "9": f"https://github.com/adoptium/temurin9-binaries/releases/download/jdk-9.0.4%2B11/OpenJDK9U-jdk_{arch}_{temurin_os}_hotspot_9.0.4_11.{ext}",
+                    "8": f"https://github.com/adoptium/temurin8-binaries/releases/download/jdk8u402-b06/OpenJDK8U-jdk_{arch}_{temurin_os}_hotspot_8u402b06.{ext}",
                 }
 
-                # 如果版本不在映射表中，尝试从 API 获取
-                if version not in version_map:
-                    try:
-                        api_url = f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot"
-                        params = {
-                            "architecture": arch,
-                            "image_type": "jdk",
-                            "os": self._get_adoptium_os_name(),
-                            "vendor": "eclipse",
-                            "page_size": 1,
-                        }
-                        response = requests.get(api_url, params=params, timeout=5)
-                        if response.status_code == 200:
-                            data = response.json()
-                            if data and len(data) > 0:
-                                binary = data[0].get("binary")
-                                if binary:
-                                    link = binary.get("package", {}).get("link")
-                                    if link:
-                                        version_map[version] = link
-                                        return link
-                    except Exception as e:
-                        logger.error(f"获取 Temurin {version} 下载链接失败: {str(e)}")
+                # 优先按版本号从 Adoptium API 解析，始终拿到当前最新补丁
+                api_link = self._get_temurin_download_url(version)
+                if api_link:
+                    return api_link
 
+                logger.warning(f"Adoptium API 未返回 JDK {version}，改用本地映射")
                 return version_map.get(version)
 
             elif vendor == "Microsoft OpenJDK":
@@ -1240,13 +1253,10 @@ class JDKDownloader(QObject):
             else:  # Linux
                 os_name = "linux"
 
-            # 优先使用镜像源
-            if self.mirrors:
-                url = self.mirrors.get_download_url(vendor, version, os_name, arch)
-                if url:
-                    return url
-
-            # 如果没有镜像源或镜像源获取失败，使用官方源
+            # 镜像表用的是内部短名（adoptium/microsoft/...），调用方传的是
+            # 显示名（Eclipse Temurin (Adoptium)），get_download_url 从未命中
+            # 过；与其保留一段永远返回空串的「加速」逻辑，不如直接走已经
+            # 逐个验证过的官方/上游解析。
             url = self._get_download_link(vendor, version)
             if url:
                 return url
