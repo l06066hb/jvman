@@ -1,5 +1,8 @@
 import os
+import sys
+import subprocess
 from datetime import datetime
+from urllib.parse import urlparse
 import markdown  # 添加 markdown 库导入
 from PyQt6.QtWidgets import (
     QDialog,
@@ -103,7 +106,8 @@ class UpdateNotificationDialog(QDialog):
         self.setWindowTitle(_("update.dialog.title"))
         self.setMinimumWidth(600)
         self.setMinimumHeight(400)
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        # 不加 WindowStaysOnTopHint：这个对话框会在启动后的自动检查里弹出，
+        # 置顶会盖住用户正在用的其它程序。
 
         layout = QVBoxLayout()
         layout.setSpacing(20)
@@ -219,6 +223,9 @@ class UpdateNotificationDialog(QDialog):
             html_content = convert_markdown_to_html(release_notes)
             content_browser.setHtml(html_content)
         content_browser.setMinimumHeight(150)
+        # 更新说明可能很长（多个 Added/Changed/Fixed 分组），限制高度避免
+        # 对话框被撑到屏幕外
+        content_browser.setMaximumHeight(320)
         content_browser.setOpenExternalLinks(True)  # 允许打开外部链接
         content_layout.addWidget(content_browser)
 
@@ -307,12 +314,18 @@ class UpdateNotificationDialog(QDialog):
             _("update.new_version.download.progress").format(percent=progress)
         )
 
-        # 确保UI更新
-        QApplication.processEvents()
-
     def start_download(self):
-        """开始下载"""
+        """开始下载
+
+        保存的文件名必须跟实际包类型一致：安装版是 .exe/.dmg/.deb，便携版才
+        是 .zip。原先一律存成 update_v{version}.zip，安装版下完后会被当成
+        便携版处理（提示解压），根本装不上。
+        """
         if self.is_downloading:  # 防止重复点击
+            return
+
+        if not self.download_url:
+            self.on_download_error(_("download.error.no_url"))
             return
 
         try:
@@ -322,20 +335,22 @@ class UpdateNotificationDialog(QDialog):
             self.progress_bar.setValue(0)
             self.progress_label.setText(_("update.new_version.download.preparing"))
 
-            # 开始下载
             if self.parent and hasattr(self.parent, "update_manager"):
                 save_dir = self.parent.update_manager.get_update_save_path()
+                url_path = urlparse(self.download_url).path
+                ext = os.path.splitext(url_path)[1] or ".zip"
                 save_path = os.path.join(
-                    save_dir, f"update_v{self.update_info['version']}.zip"
+                    save_dir, f"update_v{self.update_info['version']}{ext}"
                 )
 
-                # 直接调用下载方法
-                QTimer.singleShot(
-                    0,
-                    lambda: self.parent.update_manager.download_update(
-                        self.download_url, save_path
-                    ),
+                # 后台线程下载：几十 MB 的包在主线程读会把窗口卡死
+                started = self.parent.update_manager.download_update_async(
+                    self.download_url, save_path, self.update_info.get("sha256")
                 )
+                if not started:
+                    self.is_downloading = False
+                    self.download_button.setEnabled(True)
+                    self.progress_widget.hide()
         except Exception as e:
             self.is_downloading = False
             self.on_download_error(str(e))
@@ -376,10 +391,7 @@ class UpdateNotificationDialog(QDialog):
             if clicked_button == install_btn:
                 self.start_install(file_path)
             elif clicked_button == open_folder_btn:
-                try:
-                    os.startfile(os.path.dirname(file_path))
-                except:
-                    pass
+                self._open_folder(file_path)
                 self._disconnect_signals()
                 self.accept()
             else:  # later_btn
@@ -390,6 +402,19 @@ class UpdateNotificationDialog(QDialog):
             logger.error(f"处理下载完成事件失败: {str(e)}")
             self.on_download_error(str(e))
 
+    def _open_folder(self, file_path):
+        """在文件管理器里打开所在目录（跨平台）"""
+        folder = os.path.dirname(file_path)
+        try:
+            if sys.platform == "win32":
+                os.startfile(folder)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception as e:
+            logger.warning(f"打开目录失败: {str(e)}")
+
     def start_install(self, file_path):
         """开始安装更新"""
         try:
@@ -399,9 +424,6 @@ class UpdateNotificationDialog(QDialog):
                         path=file_path
                     )
                 )
-
-            import sys
-            import subprocess
 
             # 根据不同平台执行安装
             if sys.platform == "win32":
@@ -437,7 +459,7 @@ class UpdateNotificationDialog(QDialog):
 
                     if reply == QMessageBox.StandardButton.Yes:
                         # 打开文件所在目录
-                        os.startfile(os.path.dirname(file_path))
+                        self._open_folder(file_path)
                         self._disconnect_signals()
                         self.accept()
                         # 通知用户程序将退出
@@ -483,10 +505,7 @@ class UpdateNotificationDialog(QDialog):
                 _("update.dialog.install.error.message").format(error=str(e)),
             )
             # 打开下载目录
-            try:
-                os.startfile(os.path.dirname(file_path))
-            except:
-                pass
+            self._open_folder(file_path)
 
     def on_download_error(self, error):
         """下载错误处理"""

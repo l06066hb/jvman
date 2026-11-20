@@ -909,7 +909,7 @@ class MainWindow(QMainWindow):
                 self._finish_manual_check()
             return
 
-        # 如果不是手动检查且不是自动检查的第一次通知，则不显示
+        # 如果不是手动检查且已经提示过，则不重复弹窗
         if not manual and self.update_manager.update_notification_shown:
             return
 
@@ -925,6 +925,9 @@ class MainWindow(QMainWindow):
         self.update_dialog = UpdateNotificationDialog(update_info, self)
         self.update_dialog.finished.connect(self.on_update_dialog_closed)
         self.update_dialog.show()
+        # 真正弹出来之后才置位。放在 emit 之后设没有意义：检查逻辑在工作
+        # 线程，信号是队列投递，槽执行时标志已经是 True，自动检查永远不弹。
+        self.update_manager.update_notification_shown = True
 
     def on_update_dialog_closed(self):
         """更新对话框关闭处理"""
