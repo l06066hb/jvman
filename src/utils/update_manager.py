@@ -51,14 +51,16 @@ class UpdateDownloadThread(QThread):
 
     def run(self):
         try:
+            # is_downloading 已由 download_update_async() 在 UI 线程置位，
+            # 这里不能再用它判断「是否已在下载」，否则会把自己挡在门外
             self._manager.download_update(
-                self._url, self._target_path, self._expected_hash
+                self._url, self._target_path, self._expected_hash, _prestarted=True
             )
         except Exception as e:
             logger.error(f"更新包下载线程异常: {str(e)}")
             self._manager.is_downloading = False
             self._manager.download_error.emit(
-                _("update.error.general").format(error=str(e))
+                _("update.error.unexpected").format(error=str(e))
             )
 
 
@@ -73,6 +75,9 @@ class UpdateManager(QObject):
     download_progress = pyqtSignal(int)  # 下载进度
     download_complete = pyqtSignal(str)  # 下载完成，参数为下载文件路径
     download_error = pyqtSignal(str)  # 下载错误，参数为错误信息
+    # 用户主动取消与真实错误分开：取消不该弹「下载失败」，退出程序时更是
+    # 不能在 UI 线程里弹模态框把退出流程卡住
+    download_cancelled = pyqtSignal()
     check_update_complete = pyqtSignal(bool, str)  # 检查更新完成信号（是否成功，消息）
     show_error = pyqtSignal(str, str)  # 显示错误消息信号（标题，消息）
 
@@ -434,10 +439,11 @@ class UpdateManager(QObject):
                 return None
 
             # 构建更新日志URL
-            changelog_url = f"{urls['raw_url']}/{changelog_path}"
-            if not changelog_url:
-                logger.warning("无法构建更新日志URL")
+            raw_url = urls.get("raw_url") or ""
+            if not raw_url:
+                logger.warning("更新源没有配置 raw_url，跳过更新日志")
                 return None
+            changelog_url = f"{raw_url}/{changelog_path}"
 
             # 验证URL
             if not self.security.validate_url(changelog_url):
@@ -540,11 +546,24 @@ class UpdateManager(QObject):
             logger.debug("更新包下载已在进行中，忽略重复请求")
             return False
 
-        self._download_thread = UpdateDownloadThread(
-            self, url, target_path, expected_hash
-        )
-        self._download_thread.finished.connect(self._on_download_thread_finished)
-        self._download_thread.start()
+        # 必须在这里同步置位：线程从 start() 到真正被调度执行之间有窗口期，
+        # 用户在这个窗口里点「取消」时，cancel_download() 会因标志还是 False
+        # 而什么都不做，结果是取消无效、包照样下完，而且线程活着会挡掉重试。
+        self.is_downloading = True
+        try:
+            self._download_thread = UpdateDownloadThread(
+                self, url, target_path, expected_hash
+            )
+            self._download_thread.finished.connect(self._on_download_thread_finished)
+            self._download_thread.start()
+        except Exception as e:
+            self.is_downloading = False
+            self._download_thread = None
+            logger.error(f"启动更新包下载线程失败: {str(e)}")
+            self.download_error.emit(
+                _("update.error.unexpected").format(error=str(e))
+            )
+            return False
         return True
 
     def _on_download_thread_finished(self):
@@ -561,13 +580,16 @@ class UpdateManager(QObject):
         self.download_error.emit(message)
         return False
 
-    def download_update(self, url, target_path, expected_hash=None):
+    def download_update(self, url, target_path, expected_hash=None, _prestarted=False):
         """下载更新（同步实现，由 UpdateDownloadThread 调用）
 
         expected_hash 来自 release.json / .sha256 附件，提供时会校验下载结果；
         此前只比对 content-length，服务端被替换或链路被劫持时无法发现。
         下载先写 .part 临时文件，校验通过后再原子替换，避免中途失败留下一个
         看起来「已完成」的残缺安装包。
+
+        _prestarted 表示调用方（download_update_async）已经把 is_downloading
+        置位，此处不要再把自己当成「已在下载」而直接退出。
         """
         # 临时文件名必须唯一：取消后立刻重下时，旧线程的 finally 会删掉
         # 自己的 .part，如果两个线程共用一个名字，删掉的就是新线程正在写的
@@ -577,10 +599,15 @@ class UpdateManager(QObject):
         response = None
 
         try:
-            if self.is_downloading:
-                return False
-
-            self.is_downloading = True
+            if _prestarted:
+                # 启动方在轮到本线程执行前就被取消了，安静退出（取消方已经
+                # 发过 download_cancelled，这里再发一次会让界面重复收尾）
+                if not self.is_downloading:
+                    return False
+            else:
+                if self.is_downloading:
+                    return False
+                self.is_downloading = True
             os.makedirs(os.path.dirname(target_path), exist_ok=True)
             self.download_progress.emit(0)
 
@@ -668,7 +695,7 @@ class UpdateManager(QObject):
             return self._abort_download(_("update.error.connection"))
         except Exception as e:
             return self._abort_download(
-                _("update.error.general").format(error=str(e))
+                _("update.error.unexpected").format(error=str(e))
             )
         finally:
             self.is_downloading = False
@@ -684,10 +711,24 @@ class UpdateManager(QObject):
                     logger.error(f"清理未完成的更新包失败: {str(e)}")
 
     def cancel_download(self):
-        """取消下载"""
-        if self.is_downloading:
-            self.is_downloading = False
-            self.download_error.emit(_("update.error.cancelled"))
+        """取消下载
+
+        用专用信号而不是 download_error：取消是用户的正常操作，不该弹
+        「下载失败」。退出程序时也会走到这里，而错误槽里是模态提示框，
+        会把退出流程卡在 UI 线程上。
+
+        置完标志后短暂等线程退出：用户取消后往往立刻重试，线程若还在收尾，
+        紧接着的 download_update_async() 会以「上一轮还没结束」被拒。
+        下载循环每 256KB 查一次标志，正常几十毫秒就退出了。
+        """
+        if not self.is_downloading:
+            return
+        self.is_downloading = False
+        thread = self._download_thread
+        if thread is not None and thread.isRunning():
+            if not thread.wait(1000):
+                logger.warning("更新包下载线程未能在 1 秒内退出")
+        self.download_cancelled.emit()
 
     def _version_compare(self, ver1, ver2):
         """比较版本号，支持 1.0.13 / v1.0.13 / 1.0.13-rc1 等形式"""

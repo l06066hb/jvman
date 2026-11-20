@@ -110,6 +110,7 @@ class UpdateNotificationDialog(QDialog):
             (manager.download_progress, self.update_progress),
             (manager.download_complete, self.on_download_complete),
             (manager.download_error, self.on_download_error),
+            (manager.download_cancelled, self.on_download_cancelled),
         ):
             try:
                 signal.disconnect(slot)
@@ -551,6 +552,19 @@ class UpdateNotificationDialog(QDialog):
             # 打开下载目录
             self._open_folder(file_path)
 
+    def on_download_cancelled(self):
+        """用户取消下载：静默收尾，不弹错误提示
+
+        原先取消走的是 download_error，界面会弹一个「下载失败：已取消」的
+        模态警告框；退出程序时也会触发，直接把退出流程卡在 UI 线程上。
+        """
+        self.is_downloading = False
+        self.progress_label.setText(_("update.error.cancelled"))
+        self.progress_widget.hide()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.download_button.setEnabled(True)
+
     def on_download_error(self, error):
         """下载错误处理"""
         self.is_downloading = False
@@ -581,6 +595,7 @@ class UpdateNotificationDialog(QDialog):
                 (manager.download_progress, self.update_progress),
                 (manager.download_complete, self.on_download_complete),
                 (manager.download_error, self.on_download_error),
+                (manager.download_cancelled, self.on_download_cancelled),
             ):
                 try:
                     signal.disconnect(slot)
