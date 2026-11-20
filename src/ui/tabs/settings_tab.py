@@ -134,9 +134,8 @@ class SettingsTab(QWidget):
         # 连接语言切换信号
         i18n_manager.language_changed.connect(self._update_texts)
 
-        # 连接更新设置信号
-        self.auto_update_checkbox.stateChanged.connect(self.on_auto_update_changed)
-        self.check_update_button.clicked.connect(self.check_for_updates)
+        # 更新相关控件的信号在 setup_ui() 里连接；这里重复连一次会让
+        # 一次点击触发两次槽函数（按钮靠 isEnabled 侥幸挡住第二次）。
 
     def _ensure_directories(self):
         """确保必要的目录结构存在"""

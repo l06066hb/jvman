@@ -346,7 +346,8 @@
                     "oracle": "Oracle account login is required to download this version. Click \"Manual Download\" to go to the official download page.",
                     "openjdk": "This version requires manual download from OpenJDK website. Click \"Manual Download\" to go to the download page.",
                     "other": "Automatic download is not supported for this version, please visit the official website."
-                }
+                },
+                "downloading_unknown": "Downloaded {downloaded:.1f} MB (server did not report file size)"
             },
             "button": {
                 "manual": "Manual Download",
@@ -492,7 +493,8 @@
                 "unix": "Administrator privileges required. Please enter password to authorize."
             },
             "invalid_format": "Unsupported file format",
-            "verify_failed": "Verification failed, please download again"
+            "verify_failed": "Verification failed, please download again",
+            "request_failed_status": "Download request failed (HTTP {status}), check your network or try again later"
         },
         "cache": {
             "using_cached": "Using cached version list",

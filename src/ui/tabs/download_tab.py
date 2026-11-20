@@ -1,4 +1,5 @@
 import os
+import time
 import zipfile
 import hashlib
 from PyQt6.QtWidgets import (
@@ -177,6 +178,10 @@ class ConfirmDialog(QDialog):
 class ProgressDialog(QDialog):
     """进度对话框"""
 
+    # 取消由外部统一处理：直接 reject 会让窗口立刻消失，用户看不到
+    # 「正在取消」，而下载线程其实还在退出过程中。
+    cancel_requested = pyqtSignal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle(_("progress.dialog.title"))
@@ -296,7 +301,7 @@ class ProgressDialog(QDialog):
                 background-color: #E0E0E0;
             }
         """)
-        self.cancel_button.clicked.connect(self.reject)
+        self.cancel_button.clicked.connect(self.cancel_requested.emit)
 
         # 完成按钮
         self.close_button = QPushButton(_("progress.dialog.button.complete"))
@@ -363,6 +368,8 @@ class ProgressDialog(QDialog):
     def set_progress(self, current, total, phase=None):
         """更新进度"""
         if total > 0:
+            if self.progress_bar.maximum() == 0:
+                self.progress_bar.setRange(0, 100)
             percentage = (current / total) * 100
             self.progress_bar.setValue(int(percentage))
 
@@ -386,6 +393,17 @@ class ProgressDialog(QDialog):
                         current=current, total=total, percentage=percentage
                     )
                 )
+        elif phase == _("progress.dialog.phase.downloading"):
+            # 服务端没有返回 content-length：进度条切成忙碌态，
+            # 只显示已下载量，避免界面看起来停在 0% 不动。
+            self.status_label.setText(_("progress.dialog.status.downloading"))
+            self.detail_label.setText(
+                _("progress.dialog.detail.downloading_unknown").format(
+                    downloaded=current / 1024 / 1024
+                )
+            )
+            if self.progress_bar.maximum() != 0:
+                self.progress_bar.setRange(0, 0)
 
     def set_complete(self, success=True, is_download=True):
         """设置完成状态"""
@@ -407,6 +425,7 @@ class ProgressDialog(QDialog):
                     font-weight: bold;
                 }
             """)
+            self.progress_bar.setRange(0, 100)
             self.progress_bar.setValue(100)
             self.progress_bar.setStyleSheet("""
                 QProgressBar {
@@ -655,8 +674,10 @@ class DownloadTab(QWidget):
             finally:
                 self.vendor_combo.blockSignals(False)
 
-        # 如果有版本信息显示，更新版本信息
-        if hasattr(self, "version_combo") and self.version_combo.currentText():
+        # 如果有版本信息显示，更新版本信息。用 currentData() 判断：
+        # 列表为空时 currentText() 是「暂无可用版本」占位文案，拿它去查
+        # 详情会白发一次网络请求。
+        if hasattr(self, "version_combo") and self.version_combo.currentData():
             self.on_version_changed(self.version_combo.currentText())
 
         # 语言切换后重刷来源提示
@@ -927,10 +948,12 @@ class DownloadTab(QWidget):
         """显示进度对话框"""
         if not self.progress_dialog:
             self.progress_dialog = ProgressDialog(self)
-            # 连接取消按钮信号
-            self.progress_dialog.cancel_button.clicked.connect(self.cancel_operation)
+            # 连接取消信号：由 cancel_operation 统一收尾，取消期间显示
+            # 「正在取消」，等线程清理完再关窗口
+            self.progress_dialog.cancel_requested.connect(self.cancel_operation)
 
         self.progress_dialog.setWindowTitle(title)
+        self.progress_dialog.progress_bar.setRange(0, 100)
         self.progress_dialog.progress_bar.setValue(0)
         self.progress_dialog.status_label.setText(_("progress.dialog.status.preparing"))
         self.progress_dialog.detail_label.setText("")
@@ -959,10 +982,15 @@ class DownloadTab(QWidget):
                 return
 
             if self.install_thread and self.install_thread.isRunning():
-                self.install_thread.cancel()
-                self.install_thread.wait()
-                self.install_thread.deleteLater()
-                self.install_thread = None
+                thread = self.install_thread
+                thread.cancel()
+                # 有限等待：解压线程每个条目检查一次取消标志，通常很快退出；
+                # 无上限的 wait() 会把界面卡死。
+                if thread.wait(3000):
+                    thread.deleteLater()
+                    self.install_thread = None
+                else:
+                    logger.warning("安装线程未能在 3 秒内退出，等待其自行结束")
 
             # 如果没有活动的线程，直接关闭对话框
             self.is_downloading = False
@@ -985,6 +1013,13 @@ class DownloadTab(QWidget):
         还没真正退出）。
         """
         try:
+            thread = self.sender()
+            if thread is not self.download_thread:
+                # 旧线程的清理信号：用户取消后马上又点了下载，此时
+                # progress_dialog 已经是新任务的，不能关掉它
+                logger.debug("忽略已替换的下载线程的清理信号")
+                return
+
             self.is_downloading = False
             if self.progress_dialog:
                 self.progress_dialog.reject()
@@ -1094,8 +1129,11 @@ class DownloadTab(QWidget):
                         self.progress_dialog.set_complete(True, True)
                         self.start_install(file_path)
                     else:
-                        # 用户取消安装，但保留下载的文件
-                        self.progress_dialog.close()
+                        # 用户取消安装，但保留下载的文件。
+                        # 用 reject() 而不是 close()：closeEvent 在「完成」
+                        # 按钮还没显示时会拒绝关闭，对话框会卡在屏幕上。
+                        self.progress_dialog.reject()
+                        self.progress_dialog = None
                         QMessageBox.information(
                             self,
                             _("download.complete.title"),
@@ -1131,9 +1169,10 @@ class DownloadTab(QWidget):
                     )
         except Exception as e:
             logger.error(f"处理下载完成回调失败: {str(e)}")
-            self.progress_dialog.show_error(
-                _("download.error.process_failed").format(error=str(e))
-            )
+            if self.progress_dialog:
+                self.progress_dialog.show_error(
+                    _("download.error.process_failed").format(error=str(e))
+                )
         finally:
             # 重置下载状态
             self.is_downloading = False
@@ -1224,8 +1263,18 @@ class DownloadTab(QWidget):
             self.install_thread = InstallThread(file_path, self.target_dir, self.vendor)
             self.install_thread.progress.connect(self.update_install_progress)
             self.install_thread.install_finished.connect(self.on_install_complete)
+            self.install_thread.finished.connect(self._on_install_thread_finished)
 
-            # 更新进度对话框状态
+            # 更新进度对话框状态。下载完成时 set_complete() 已经把按钮切成
+            # 「完成」，安装阶段要换回可取消状态，否则用户点「完成」会在
+            # 解压还没结束时关掉窗口。
+            self.progress_dialog.close_button.hide()
+            self.progress_dialog.cancel_button.setText(
+                _("progress.dialog.button.cancel")
+            )
+            self.progress_dialog.cancel_button.setEnabled(True)
+            self.progress_dialog.cancel_button.show()
+            self.progress_dialog.progress_bar.setRange(0, 100)
             self.progress_dialog.status_label.setText(
                 _("progress.dialog.status.installing")
             )
@@ -1245,8 +1294,28 @@ class DownloadTab(QWidget):
             self.progress_dialog.detail_label.setText(
                 _("progress.dialog.detail.error").format(message=str(e))
             )
-            self.progress_dialog.cancel_button.setText(_("common.close"))
-            self.progress_dialog.cancel_button.setEnabled(True)
+            self._show_close_button()
+
+    def _on_install_thread_finished(self):
+        """安装线程退出后释放对象"""
+        thread = self.sender()
+        if thread is self.install_thread:
+            self.install_thread = None
+        if thread:
+            thread.deleteLater()
+
+    def _show_close_button(self):
+        """把进度对话框切成「只能关闭」状态
+
+        取消按钮现在只负责发出 cancel_requested，不再自己 reject；
+        失败收尾必须显式切到完成按钮，否则点「关闭」没有反应。
+        """
+        if not self.progress_dialog:
+            return
+        self.progress_dialog.cancel_button.hide()
+        self.progress_dialog.close_button.setText(_("common.close"))
+        self.progress_dialog.close_button.setEnabled(True)
+        self.progress_dialog.close_button.show()
 
     def _check_jdk_structure(self, file_list):
         """检查是否包含JDK目录结构"""
@@ -1380,22 +1449,24 @@ class DownloadTab(QWidget):
                 self.config.save()
                 logger.debug(_("log.debug.config_saved"))
 
-                # 更新进度对话框
+                # 更新进度对话框：切到完成按钮
                 self.progress_dialog.status_label.setText(
                     _("progress.dialog.status.install.complete")
                 )
                 self.progress_dialog.detail_label.setText(
                     _("progress.dialog.detail.install.complete")
                 )
-                self.progress_dialog.cancel_button.setText(_("common.complete"))
-                self.progress_dialog.cancel_button.setEnabled(True)
+                self.progress_dialog.cancel_button.hide()
+                self.progress_dialog.close_button.setText(_("common.complete"))
+                self.progress_dialog.close_button.setEnabled(True)
+                self.progress_dialog.close_button.show()
 
-                # 连接完成按钮的点击事件
+                # 完成按钮用于关窗并再刷新一次列表
                 try:
-                    self.progress_dialog.cancel_button.clicked.disconnect()
-                except:
+                    self.progress_dialog.close_button.clicked.disconnect()
+                except Exception:
                     pass
-                self.progress_dialog.cancel_button.clicked.connect(
+                self.progress_dialog.close_button.clicked.connect(
                     self.on_install_dialog_complete
                 )
 
@@ -1406,10 +1477,8 @@ class DownloadTab(QWidget):
 
                     def do_refresh():
                         try:
-                            # 重新加载配置
-                            main_window.config.load()  # 使用主窗口的配置实例
-                            self.config.load()  # 同时更新当前标签页的配置
-                            # 刷新列表
+                            # 配置在安装完成时已经写入内存并落盘，
+                            # 再 load() 只会把用户未保存的改动冲掉
                             main_window.local_tab.refresh_jdk_list()
                             logger.debug(_("log.debug.refresh_complete"))
 
@@ -1420,10 +1489,9 @@ class DownloadTab(QWidget):
                                 _("log.error.refresh_failed").format(error=str(e))
                             )
 
-                    # 使用定时器确保配置文件已完全保存
-                    QTimer.singleShot(1000, do_refresh)
-                    # 再次延迟刷新以确保更新
-                    QTimer.singleShot(2000, do_refresh)
+                    # 延迟一次让配置落盘；load() 会覆盖用户尚未保存的
+                    # 设置改动，重复调度两次没有必要
+                    QTimer.singleShot(800, do_refresh)
 
             else:
                 self.progress_dialog.status_label.setText(
@@ -1432,8 +1500,7 @@ class DownloadTab(QWidget):
                 self.progress_dialog.detail_label.setText(
                     _("progress.dialog.detail.error").format(message=message)
                 )
-                self.progress_dialog.cancel_button.setText(_("common.close"))
-                self.progress_dialog.cancel_button.setEnabled(True)
+                self._show_close_button()
 
         except Exception as e:
             logger.error(_("log.error.install_complete_failed").format(error=str(e)))
@@ -1443,8 +1510,7 @@ class DownloadTab(QWidget):
             self.progress_dialog.detail_label.setText(
                 _("progress.dialog.detail.error").format(message=str(e))
             )
-            self.progress_dialog.cancel_button.setText(_("common.close"))
-            self.progress_dialog.cancel_button.setEnabled(True)
+            self._show_close_button()
 
     def on_install_dialog_complete(self):
         """安装完成对话框关闭时的处理"""
@@ -1459,10 +1525,7 @@ class DownloadTab(QWidget):
 
                 def do_refresh():
                     try:
-                        # 重新加载配置
-                        main_window.config.load()  # 使用主窗口的配置实例
-                        self.config.load()  # 同时更新当前标签页的配置
-                        # 刷新列表
+                        # 配置已在安装时落盘，无需再次 load()
                         main_window.local_tab.refresh_jdk_list()
                         logger.debug(_("log.debug.refresh_complete"))
 
@@ -1471,10 +1534,8 @@ class DownloadTab(QWidget):
                     except Exception as e:
                         logger.error(_("log.error.refresh_failed").format(error=str(e)))
 
-                # 使用定时器确保配置文件已完全保存
-                QTimer.singleShot(1000, do_refresh)
-                # 再次延迟刷新以确保更新
-                QTimer.singleShot(2000, do_refresh)
+                # 延迟一次让配置落盘
+                QTimer.singleShot(800, do_refresh)
         except Exception as e:
             logger.error(_("log.error.dialog_complete_failed").format(error=str(e)))
 
@@ -1567,7 +1628,7 @@ class DownloadTab(QWidget):
         if self.is_downloading:
             return
 
-        if self.version_combo.currentIndex() < 0:
+        if self.version_combo.currentIndex() < 0 or not self.version_combo.currentData():
             QMessageBox.warning(
                 self, _("download.warning.title"), _("download.warning.no_version")
             )
@@ -1616,6 +1677,7 @@ class DownloadTab(QWidget):
 
     def on_version_changed(self, version):
         """处理版本变更"""
+        version = self.version_combo.currentData()
         if version:
             version_number = version.replace("JDK ", "")
             info = self.downloader.get_version_info(
@@ -1720,9 +1782,8 @@ class DownloadTab(QWidget):
         cached = self.version_cache.get_cached_versions(vendor)
         versions = cached or self.downloader.get_available_versions(vendor)
         self._render_versions(versions, preserve_selection=False)
-        self._set_version_status(
-            "live" if self.downloader.get_version_source() == "api" else "checking"
-        )
+        # 按已完成的同步结果恢复状态；同步还没回来才显示「检查中」
+        self._set_version_status(self.downloader.get_version_status())
         QTimer.singleShot(0, lambda: self._update_versions_async(vendor))
 
     def _render_versions(self, versions, preserve_selection=True):
@@ -1805,6 +1866,8 @@ class DownloadTab(QWidget):
             if self.downloader.get_version_source() == "api":
                 self.version_cache.update_cache(vendor, versions)
                 self._set_version_status("live")
+            else:
+                self._set_version_status(self.downloader.get_version_status())
         except Exception as e:
             logger.error(f"获取版本列表失败: {str(e)}")
             QMessageBox.warning(
@@ -1835,7 +1898,8 @@ class DownloadThread(QThread):
         self.version = version
         self.target_dir = target_dir
         self.is_cancelled = False
-        self.current_file = None  # 当前正在下载的文件路径
+        self.current_file = None  # 当前正在写的临时文件
+        self.final_file = None  # 校验通过后改成的最终文件名
         self.file_handle = None  # 文件句柄
         self.response = None  # 响应对象
         self.download_success = False  # 下载是否成功
@@ -1849,8 +1913,12 @@ class DownloadThread(QThread):
                 self.download_finished.emit(False, _("download.error.no_url"))
                 return
 
-            # 设置下载文件路径
-            self.current_file = os.path.join(self.target_dir, f"jdk-{self.version}.zip")
+            # 最终文件与临时文件分开：取消后立刻重下同一版本时，旧线程
+            # finally 删掉的是自己的临时文件，不会误删新线程正在写的内容
+            self.final_file = os.path.join(
+                self.target_dir, f"jdk-{self.version}.zip"
+            )
+            self.current_file = f"{self.final_file}.{time.time_ns()}.part"
 
             # 创建下载请求
             self.response = requests.get(
@@ -1862,7 +1930,11 @@ class DownloadThread(QThread):
                 timeout=30,
             )
             if not self.response or self.response.status_code != 200:
-                self.download_finished.emit(False, _("download.error.request_failed"))
+                status = self.response.status_code if self.response else "no response"
+                logger.error(f"下载请求失败: HTTP {status} ({download_url})")
+                self.download_finished.emit(
+                    False, _("download.error.request_failed_status").format(status=status)
+                )
                 return
 
             # 获取文件大小
@@ -1885,14 +1957,24 @@ class DownloadThread(QThread):
             self.file_handle.close()
             self.file_handle = None
 
-            # 检查文件是否下载完整
-            if (
-                os.path.exists(self.current_file)
-                and os.path.getsize(self.current_file) == total_size
-            ):
+            # 检查文件是否下载完整。服务端没给 content-length 时（chunked）
+            # 无法按字节比对，只要求确实写入了内容。
+            file_size = 0
+            if os.path.exists(self.current_file):
+                file_size = os.path.getsize(self.current_file)
+            complete = (
+                file_size == total_size if total_size > 0 else file_size > 0
+            )
+            if complete:
+                # 校验通过后再改回最终文件名，避免中途失败留下一个
+                # 看起来完整的 jdk-xx.zip
+                os.replace(self.current_file, self.final_file)
                 self.download_success = True
                 self.download_finished.emit(True, _("download.success"))
             else:
+                logger.error(
+                    f"下载不完整: {file_size} 字节，预期 {total_size} 字节"
+                )
                 self.download_finished.emit(False, _("download.error.incomplete"))
 
         except Exception as e:
@@ -2023,7 +2105,9 @@ class InstallThread(QThread):
 
                         # 解压到发行商目录下
                         zf.extract(member, vendor_dir)
-                        self.progress.emit(index, total_files)
+                        # 两万多个条目逐个发信号会淹没主线程，按 50 个一批
+                        if index % 50 == 0 or index == total_files:
+                            self.progress.emit(index, total_files)
 
             elif is_gzip:
                 # 处理TAR.GZ文件
@@ -2053,7 +2137,8 @@ class InstallThread(QThread):
                             tf.extract(member, vendor_dir, filter="data")
                         except TypeError:
                             tf.extract(member, vendor_dir)
-                        self.progress.emit(index, total_files)
+                        if index % 50 == 0 or index == total_files:
+                            self.progress.emit(index, total_files)
             else:
                 raise Exception(_("install.error.unsupported_format"))
 

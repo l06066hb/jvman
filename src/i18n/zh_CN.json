@@ -348,7 +348,8 @@
                     "oracle": "需要登录 Oracle 账号才能下载此版本。点击\"手动下载\"前往官网下载页面。",
                     "openjdk": "此版本需要 OpenJDK 官网手动下载。点击\"手动下载\"前往下载页面。",
                     "other": "此版本暂不支持自动下载，请前往对应官网下载。"
-                }
+                },
+                "downloading_unknown": "已下载 {downloaded:.1f} MB（服务端未提供文件大小）"
             },
             "button": {
                 "manual": "手动下载",
@@ -476,7 +477,8 @@
             "remove_existing_failed": "删除已存在的文件失败: {error}",
             "already_exists": "JDK {vendor} {version} 已经安装在：\n{path}\n\n请使用现有安装或先删除它。",
             "invalid_format": "下载的文件格式不受支持",
-            "verify_failed": "下载文件校验失败，请重新下载"
+            "verify_failed": "下载文件校验失败，请重新下载",
+            "request_failed_status": "下载请求失败（HTTP {status}），请检查网络或稍后重试"
         },
         "manual": {
             "oracle": "需要登录 Oracle 账号。\n\n请按以下步骤操作：\n1. 访问 {url}\n2. 登录 Oracle 账号（如果没有请先注册）\n3. 下载 JDK {version}\n4. 将下载的文件放到目录：{dir}",
