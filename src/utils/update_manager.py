@@ -232,33 +232,54 @@ class UpdateManager(QObject):
             parts.append(int(digits) if digits else 0)
         return tuple(parts) if parts else (0,)
 
-    def _fetch_release_file_meta(self, urls, version, file_name):
-        """取目标包的体积与 sha256，缺失时返回 (None, None)。
+    def _fetch_release_manifest(self, urls, version):
+        """取 release.json 里的文件清单 {文件名: (大小, sha256)}，拿不到返回 None。
 
         release.json 是构建时生成的清单，作为 Release 附件上传，路径是
         {download_url}/v{version}/release.json。早期实现拼的是 raw 仓库地址
         加 tag（raw_url/v{version}/release.json），那个路径并不存在，导致
-        哈希校验从未真正生效。清单缺失时再退回构建脚本生成的 .sha256 文件。
+        哈希校验从未真正生效。
         """
         timeout = self.config_manager.get("update.source_timeout", 5000) / 1000
-        release_dir = f"{urls['download_url']}/v{version}"
-
         try:
             response = requests.get(
-                f"{release_dir}/release.json", timeout=timeout, verify=True
+                f"{urls['download_url']}/v{version}/release.json",
+                timeout=timeout,
+                verify=True,
+                headers=self._get_request_headers(),
             )
-            if response.status_code == 200:
-                data = response.json()
-                for item in data.get("files", []):
-                    if item.get("name") == file_name:
-                        return item.get("size"), item.get("sha256")
-                logger.warning(f"release.json 中没有 {file_name} 的记录")
+            if response.status_code != 200:
+                logger.warning(f"读取 release.json 失败: HTTP {response.status_code}")
+                return None
+            files = {}
+            for item in response.json().get("files", []):
+                name = item.get("name")
+                if name:
+                    files[name] = (item.get("size"), item.get("sha256"))
+            return files
         except Exception as e:
             logger.warning(f"读取 release.json 失败: {str(e)}")
+            return None
 
+    def _fetch_release_file_meta(self, urls, version, file_name, manifest=None):
+        """取目标包的体积与 sha256，缺失时返回 (None, None)。
+
+        清单里查不到时退回构建脚本生成的 {file}.sha256 附件。
+        """
+        if manifest is None:
+            manifest = self._fetch_release_manifest(urls, version)
+        if manifest is not None:
+            if file_name in manifest:
+                return manifest[file_name]
+            logger.warning(f"release.json 中没有 {file_name} 的记录")
+
+        timeout = self.config_manager.get("update.source_timeout", 5000) / 1000
         try:
             response = requests.get(
-                f"{release_dir}/{file_name}.sha256", timeout=timeout, verify=True
+                f"{urls['download_url']}/v{version}/{file_name}.sha256",
+                timeout=timeout,
+                verify=True,
+                headers=self._get_request_headers(),
             )
             if response.status_code == 200:
                 token = (response.text.strip().split() or [""])[0]
@@ -281,15 +302,38 @@ class UpdateManager(QObject):
         if not self.security.validate_url(download_url):
             return None, _("update.error.invalid_api_url")
 
+        # 清单一次拿全，既能查体积/哈希，也能判断某个形式的包到底发布了没有
+        manifest = self._fetch_release_manifest(urls, latest_version)
+        file_name = os.path.basename(download_url)
+
+        # 清单里没有当前形式的包时换成另一种形式。典型场景：macOS 只发布
+        # dmg，而便携版分支拼出来的是 -macos-x64.zip，下载必然 404。
+        alt_install_type = "installer" if install_type == "portable" else "portable"
+        alt_url = self._build_package_url(
+            urls["download_url"], latest_version, platform, arch, alt_install_type
+        )
+        if (
+            manifest
+            and file_name not in manifest
+            and os.path.basename(alt_url) in manifest
+        ):
+            logger.warning(
+                f"发布清单里没有 {file_name}，改用 {os.path.basename(alt_url)}"
+            )
+            download_url = alt_url
+            file_name = os.path.basename(download_url)
+            install_type, alt_install_type = alt_install_type, install_type
+            alt_url = self._build_package_url(
+                urls["download_url"], latest_version, platform, arch, alt_install_type
+            )
+
         package_type = (
             _("update.package_type.installer")
             if install_type == "installer"
             else _("update.package_type.portable")
         )
-
-        file_name = os.path.basename(download_url)
         file_size, sha256 = self._fetch_release_file_meta(
-            urls, latest_version, file_name
+            urls, latest_version, file_name, manifest
         )
         # 更新说明优先用解析出的「当前版本」段落：Release body 通常是整份
         # CHANGELOG，直接展示会把所有历史版本都列出来。
@@ -309,15 +353,8 @@ class UpdateManager(QObject):
         }
 
         # 提供另一种安装形式的下载链接（便携版 <-> 安装版）
-        alt_install_type = "installer" if install_type == "portable" else "portable"
         update_info["alternative_package"] = {
-            "url": self._build_package_url(
-                urls["download_url"],
-                latest_version,
-                platform,
-                arch,
-                alt_install_type,
-            ),
+            "url": alt_url,
             "type": (
                 _("update.package_type.installer")
                 if install_type == "portable"
