@@ -5,6 +5,7 @@ import requests
 from loguru import logger
 from PyQt6.QtCore import QObject, pyqtSignal, QThread
 from datetime import datetime
+from urllib.parse import urljoin
 import time
 import threading
 from utils.i18n_manager import i18n_manager
@@ -49,6 +50,10 @@ class VersionUpdateThread(QThread):
 
 class JDKDownloader(QObject):
     """JDK下载管理器"""
+
+    # 上游 API 的超时（秒）。实测国内访问 Adoptium / Azul 的接口需要 5~8 秒，
+    # 原来写 5 秒会让整条链接解析必然超时，用户看到「找不到下载链接」。
+    API_TIMEOUT = 12
 
     # 定义信号
     # 版本清单刷新完成：{"source": "api"|"builtin", "versions": {...}, "lts": [...]}
@@ -292,7 +297,7 @@ class JDKDownloader(QObject):
         """
         try:
             response = requests.get(
-                "https://api.adoptium.net/v3/info/available_releases", timeout=5
+                "https://api.adoptium.net/v3/info/available_releases", timeout=self.API_TIMEOUT
             )
             if response.status_code != 200:
                 logger.warning(f"上游版本清单返回 HTTP {response.status_code}")
@@ -570,7 +575,7 @@ class JDKDownloader(QObject):
                     else:
                         # 检查是否是 EA 版本
                         ea_url = f"https://jdk.java.net/{version}"
-                        response = requests.get(ea_url, timeout=5)
+                        response = requests.get(ea_url, timeout=self.API_TIMEOUT)
                         if response.status_code == 200:
                             # 更精确的 EA 检测：检查当前版本的下载链接是否包含 ea 或 early_access
                             import re
@@ -595,7 +600,7 @@ class JDKDownloader(QObject):
                         # 如果不是 EA 版本，检查是否有正式发布版本
                         if not is_ea:
                             ga_url = "https://jdk.java.net/archive/"
-                            response = requests.get(ga_url, timeout=5)
+                            response = requests.get(ga_url, timeout=self.API_TIMEOUT)
                             if response.status_code == 200:
                                 # 检查是否存在该版本的 GA 发布
                                 # 不能写死 windows-x64：macOS / Linux / ARM 上会永远匹配不到，
@@ -607,7 +612,7 @@ class JDKDownloader(QObject):
                                 if not re.search(pattern, response.text, re.I):
                                     # 如果既不是 EA 也找不到 GA 版本，尝试使用 Temurin
                                     temurin_url = f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot"
-                                    response = requests.get(temurin_url, timeout=5)
+                                    response = requests.get(temurin_url, timeout=self.API_TIMEOUT)
                                     if response.status_code == 200:
                                         is_temurin = True
             except:
@@ -959,8 +964,12 @@ class JDKDownloader(QObject):
             return None
 
     @staticmethod
-    def _probe_url(url, timeout=8):
-        """确认链接确实可下载：只取首字节，不为了探测把整个包拉下来"""
+    def _probe_url(url, timeout=15):
+        """确认链接确实可下载：只取首字节，不为了探测把整个包拉下来
+
+        超时给得比普通请求宽松：探测的文件动辄上百 MB，CDN 冷启动加上
+        慢网络，8 秒会误判成「链接失效」，用户就看不到这个发行商了。
+        """
         try:
             response = requests.get(
                 url,
@@ -978,7 +987,7 @@ class JDKDownloader(QObject):
     def _resolve_openjdk_archive(self, version, os_name, arch, ext):
         """按主版本从 jdk.java.net 归档页解析最新的 GA 构建链接"""
         try:
-            response = requests.get("https://jdk.java.net/archive/", timeout=8)
+            response = requests.get("https://jdk.java.net/archive/", timeout=15)
             if response.status_code != 200:
                 return None
             pattern = re.compile(
@@ -1023,14 +1032,20 @@ class JDKDownloader(QObject):
             logger.warning(f"解析 OpenJDK {version} EA 链接失败: {str(e)}")
         return None
 
-    def _get_download_link(self, vendor, version, verify=True):
+    def _get_download_link(self, vendor, version, verify=True, cancel_check=None):
         """获取官方下载链接
 
         verify=False 用于「版本信息面板」这类只需要展示一个链接的场景：
         逐个探测候选地址要发 3~4 个请求，实测 OpenJDK 17.0.9 需要 7.6 秒，
         而 _fetch_version_info 是在 UI 线程被调用的，会把界面卡住。真正下载
         走的是默认的 verify=True，仍旧保证拿到的链接可用。
+
+        cancel_check 是下载线程传进来的取消判断。解析链接要串行发好几个
+        请求，不在这里响应取消的话，用户点了「取消」要等十几秒才有反应。
         """
+        def cancelled():
+            return bool(cancel_check and cancel_check())
+
         try:
             # 获取当前平台信息
             from .platform_manager import platform_manager
@@ -1083,9 +1098,13 @@ class JDKDownloader(QObject):
                 if not verify:
                     # 展示用链接：不探测，直接给映射表里的地址
                     return candidate
+                if cancelled():
+                    return None
                 if candidate and self._probe_url(candidate):
                     return candidate
 
+                if cancelled():
+                    return None
                 fallback = self._get_temurin_download_url(version)
                 if fallback:
                     logger.warning(
@@ -1093,10 +1112,14 @@ class JDKDownloader(QObject):
                     )
                     return fallback
 
+                if cancelled():
+                    return None
                 resolved = self._resolve_openjdk_archive(version, os_name, arch, ext)
                 if resolved and self._probe_url(resolved):
                     return resolved
 
+                if cancelled():
+                    return None
                 ea_link = self._resolve_openjdk_ea(version, os_name, arch, ext)
                 if ea_link and self._probe_url(ea_link):
                     return ea_link
@@ -1138,7 +1161,10 @@ class JDKDownloader(QObject):
                     return api_link
 
                 logger.warning(f"Adoptium API 未返回 JDK {version}，改用本地映射")
-                return version_map.get(version)
+                # 映射表以主版本号为键，调用方传的往往是 17.0.9
+                return version_map.get(version) or version_map.get(
+                    self._major_version(version)
+                )
 
             elif vendor == "Microsoft OpenJDK":
                 # Microsoft OpenJDK 下载链接
@@ -1158,11 +1184,12 @@ class JDKDownloader(QObject):
                 }
 
                 # 如果版本不在映射表中，尝试从 API 获取
+                major = self._major_version(version)
                 if version not in version_map:
                     try:
-                        # 尝试从 Microsoft OpenJDK 的 API 获取最新版本
-                        api_url = f"https://aka.ms/download-jdk/microsoft-jdk-{version}-latest-{os_suffix}-{arch}.{ext}"
-                        response = requests.head(api_url, timeout=5)
+                        # latest 别名同样只认主版本号
+                        api_url = f"https://aka.ms/download-jdk/microsoft-jdk-{major}-latest-{os_suffix}-{arch}.{ext}"
+                        response = requests.head(api_url, timeout=self.API_TIMEOUT)
                         if response.status_code == 200:
                             return api_url
                     except Exception as e:
@@ -1170,7 +1197,8 @@ class JDKDownloader(QObject):
                             f"获取 Microsoft OpenJDK {version} 下载链接失败: {str(e)}"
                         )
 
-                return version_map.get(version)
+                # 映射表以主版本号为键，调用方传的往往是 17.0.9
+                return version_map.get(version) or version_map.get(major)
 
             elif vendor == "Amazon Corretto":
                 # Amazon Corretto 下载链接
@@ -1181,27 +1209,27 @@ class JDKDownloader(QObject):
                 else:
                     os_suffix = "linux"
 
-                # 尝试获取具体版本号
+                # latest 别名只认主版本号：带上补丁号（amazon-corretto-17.0.9-…）
+                # 直接返回 404。用主版本号探一次 302，重定向目标里带着精确版本，
+                # 拼成 resources 地址后既精确又长期有效。
+                major = str(version).split(".")[0]
+                alias = (
+                    f"https://corretto.aws/downloads/latest/"
+                    f"amazon-corretto-{major}-{arch}-{os_suffix}-jdk.{ext}"
+                )
                 try:
-                    api_url = f"https://corretto.aws/downloads/latest/{version}"
-                    response = requests.get(api_url, allow_redirects=False, timeout=5)
-                    if response.status_code == 302:
-                        redirect_url = response.headers.get("Location", "")
-                        if redirect_url:
-                            # 从重定向URL中提取完整版本号
-                            import re
-
-                            version_match = re.search(
-                                r"amazon-corretto-([^-]+)", redirect_url
-                            )
-                            if version_match:
-                                full_version = version_match.group(1)
-                                return f"https://corretto.aws/downloads/resources/{full_version}/amazon-corretto-{full_version}-{arch}-{os_suffix}-jdk.{ext}"
+                    response = requests.get(
+                        alias, allow_redirects=False, timeout=self.API_TIMEOUT
+                    )
+                    if response.status_code in (301, 302):
+                        location = response.headers.get("Location", "")
+                        if location:
+                            return urljoin("https://corretto.aws", location)
+                    if response.status_code == 200:
+                        return alias
                 except Exception as e:
-                    logger.error(f"获取 Corretto {version} 版本信息失败: {str(e)}")
-
-                # 如果无法获取具体版本号，使用通用链接
-                return f"https://corretto.aws/downloads/latest/amazon-corretto-{version}-{arch}-{os_suffix}-jdk.{ext}"
+                    logger.error(f"获取 Corretto {version} 下载链接失败: {str(e)}")
+                return alias
 
             elif vendor == "Azul Zulu":
                 # Azul Zulu 下载链接
@@ -1222,7 +1250,7 @@ class JDKDownloader(QObject):
                         "ext": ext,
                         "bundle_type": "jdk",
                     }
-                    response = requests.get(api_url, params=params, timeout=5)
+                    response = requests.get(api_url, params=params, timeout=self.API_TIMEOUT)
                     if response.status_code == 200:
                         data = response.json()
                         if data and "url" in data:
@@ -1246,12 +1274,13 @@ class JDKDownloader(QObject):
             logger.error(f"获取下载链接失败: {str(e)}")
             return None
 
-    def _get_download_url(self, vendor: str, version: str) -> Optional[str]:
+    def _get_download_url(self, vendor: str, version: str, cancel_check=None) -> Optional[str]:
         """获取下载链接（兼容性方法）
 
         Args:
             vendor: JDK 发行商
             version: JDK 版本
+            cancel_check: 可选回调，返回 True 表示调用方已取消
 
         Returns:
             下载链接
@@ -1280,10 +1309,13 @@ class JDKDownloader(QObject):
             if cache_key in self._link_cache:
                 return self._link_cache[cache_key]
 
-            url = self._get_download_link(vendor, version)
+            url = self._get_download_link(vendor, version, cancel_check=cancel_check)
             if url:
                 self._link_cache[cache_key] = url
                 return url
+
+            if cancel_check and cancel_check():
+                return None
 
             # 新发布的版本往往还没有厂商专属映射表；按版本号从上游 API 动态解析，
             # 避免「列表里能选、点了却没有下载链接」（沿用 OpenJDK 分支既有的 Temurin 回退策略）
@@ -1301,12 +1333,31 @@ class JDKDownloader(QObject):
             logger.error(f"获取下载链接失败: {str(e)}")
             return None
 
+    @staticmethod
+    def _major_version(version):
+        """取主版本号：17.0.9 / 17+9 / 17 -> 17；解析不出时原样返回
+
+        映射表和上游 API 都以主版本号为键，而调用方传的是 17.0.9 这种完整
+        版本号，不做归一化就永远查不到。
+        """
+        match = re.match(r"(\d+)", str(version))
+        return match.group(1) if match else str(version)
+
     def _get_temurin_download_url(self, version):
-        """按版本号从 Adoptium API 动态解析下载链接，新增版本无需维护映射表。"""
+        """按版本号从 Adoptium API 动态解析下载链接，新增版本无需维护映射表。
+
+        assets/latest 只接受主版本号（17）。传完整补丁号（17.0.9）会直接
+        404——「查不到就走 Temurin 回退」于是变成必然失败，用户只看到
+        「找不到下载链接」。这里统一取主版本，拿该主版本的最新补丁。
+        """
+        match = re.match(r"(\d+)", str(version))
+        if not match:
+            return None
+        major = match.group(1)
         try:
             api_os = self._get_adoptium_os_name()
             response = requests.get(
-                f"https://api.adoptium.net/v3/assets/latest/{version}/hotspot",
+                f"https://api.adoptium.net/v3/assets/latest/{major}/hotspot",
                 params={
                     "architecture": self._runtime_arch,
                     "image_type": "jdk",
@@ -1314,7 +1365,7 @@ class JDKDownloader(QObject):
                     "vendor": "eclipse",
                     "page_size": 1,
                 },
-                timeout=5,
+                timeout=self.API_TIMEOUT,
             )
             if response.status_code != 200:
                 logger.warning(
@@ -1659,7 +1710,7 @@ class JDKDownloader(QObject):
             import requests
 
             response = requests.get(
-                "https://www.oracle.com/java/technologies/downloads/", timeout=5
+                "https://www.oracle.com/java/technologies/downloads/", timeout=self.API_TIMEOUT
             )
             if response.status_code == 200:
                 import re
@@ -1681,7 +1732,7 @@ class JDKDownloader(QObject):
         try:
             import requests
 
-            response = requests.get("https://jdk.java.net/", timeout=5)
+            response = requests.get("https://jdk.java.net/", timeout=self.API_TIMEOUT)
             if response.status_code == 200:
                 import re
 
@@ -1703,7 +1754,7 @@ class JDKDownloader(QObject):
             import requests
 
             response = requests.get(
-                "https://api.adoptium.net/v3/info/available_releases", timeout=5
+                "https://api.adoptium.net/v3/info/available_releases", timeout=self.API_TIMEOUT
             )
             if response.status_code == 200:
                 data = response.json()
@@ -1767,7 +1818,7 @@ class JDKDownloader(QObject):
 
             response = requests.get(
                 "https://api.azul.com/zulu/download/community/v1.0/bundles/available",
-                timeout=5,
+                timeout=self.API_TIMEOUT,
             )
             if response.status_code == 200:
                 data = response.json()
