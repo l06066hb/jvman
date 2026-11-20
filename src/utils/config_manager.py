@@ -16,6 +16,13 @@ AUTO_START_VALUE_NAME = "JVMan"
 AUTO_START_LEGACY_VALUE_NAMES = ("JDK Version Manager",)
 
 
+def get_app_root():
+    """程序根目录：打包后为 exe 所在目录，开发环境为项目根目录"""
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(sys.executable)
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
 class ConfigManager:
     """配置管理器（单例）"""
 
@@ -410,7 +417,7 @@ class ConfigManager:
 
     def get_current_jdk(self):
         """获取当前使用的JDK信息"""
-        junction_path = self.get("junction_path")
+        junction_path = self.get_junction_path()
         if not junction_path or not os.path.exists(junction_path):
             return None
 
@@ -552,6 +559,27 @@ Categories=Development;
             config_dir = os.path.join(user_home, ".jvman")
         os.makedirs(config_dir, exist_ok=True)
         return config_dir
+
+    def resolve_path(self, path):
+        """把配置里的相对路径解析为绝对路径
+
+        配置中保存的是相对程序根目录的路径（如 "jdk"）。直接把它交给
+        os.makedirs / open 时，会按进程当前工作目录解析，装到 Program Files
+        后当前目录可能是只读的，文件就落到意想不到的地方。
+        """
+        if not path:
+            return ""
+        if os.path.isabs(path):
+            return os.path.normpath(path)
+        return os.path.normpath(os.path.join(get_app_root(), path))
+
+    def get_jdk_store_path(self):
+        """JDK 存储目录的绝对路径"""
+        return self.resolve_path(self.get("jdk_store_path") or "jdk")
+
+    def get_junction_path(self):
+        """当前版本软链接的绝对路径"""
+        return self.resolve_path(self.get("junction_path") or "current")
 
     def add_jdk(self, jdk_info):
         """添加JDK到配置"""

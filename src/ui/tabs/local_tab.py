@@ -485,7 +485,7 @@ class LocalTab(QWidget):
     def is_current_version(self, path):
         """检查是否是当前使用的版本"""
         try:
-            junction_path = self.config.get("junction_path")
+            junction_path = self.config.get_junction_path()
             if os.path.exists(junction_path):
                 current_path = os.path.realpath(junction_path)
                 return os.path.samefile(current_path, path)
@@ -978,7 +978,7 @@ class LocalTab(QWidget):
                 )
 
             # 更新当前应用版本显示
-            junction_path = self.config.get("junction_path")
+            junction_path = self.config.get_junction_path()
             if os.path.exists(junction_path):
                 current_path = os.path.realpath(junction_path)
                 if os.path.exists(current_path):
@@ -1113,7 +1113,7 @@ class LocalTab(QWidget):
             return
 
         jdk = current_item.data(Qt.ItemDataRole.UserRole)
-        junction_path = self.config.get("junction_path")
+        junction_path = self.config.get_junction_path()
 
         # 创建软链接
         if create_symlink(jdk["path"], junction_path):
@@ -1457,7 +1457,7 @@ class LocalTab(QWidget):
             if result > 0:  # 用户选择了某种删除方式
                 try:
                     # 如果是当前使用的版本，先取消链接
-                    junction_path = self.config.get("junction_path")
+                    junction_path = self.config.get_junction_path()
                     if os.path.exists(junction_path):
                         try:
                             junction_real_path = os.path.normpath(
@@ -1551,7 +1551,7 @@ class LocalTab(QWidget):
             return
 
         jdk_path = button.property("jdk_path")
-        junction_path = self.config.get("junction_path")
+        junction_path = self.config.get_junction_path()
 
         # 创建软链接
         if create_symlink(jdk_path, junction_path):
@@ -2166,7 +2166,7 @@ class LocalTab(QWidget):
         if result > 0:  # 用户选择了某种删除方式
             try:
                 # 如果是当前使用的版本，先取消链接
-                junction_path = self.config.get("junction_path")
+                junction_path = self.config.get_junction_path()
                 if os.path.exists(junction_path):
                     try:
                         junction_real_path = os.path.normpath(

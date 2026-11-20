@@ -624,7 +624,7 @@ class MainWindow(QMainWindow):
         action = self.sender()
         if action:
             jdk = action.data()
-            junction_path = self.config.get("junction_path")
+            junction_path = self.config.get_junction_path()
 
             # 创建软链接
             if create_symlink(jdk["path"], junction_path):

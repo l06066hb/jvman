@@ -46,6 +46,7 @@ from utils.i18n_manager import i18n_manager
 from utils.theme_manager import ThemeManager
 from utils.update_manager import UpdateManager
 from utils.backup_manager import BackupManager
+from utils.config_manager import get_app_root
 import sys
 
 # Windows 特定的导入
@@ -83,21 +84,20 @@ class SettingsTab(QWidget):
             "icons",
         )
 
-        # 获取应用程序根目录
-        if getattr(sys, "frozen", False):
-            # 如果是打包后的环境，使用程序所在目录作为根目录
-            self.root_dir = os.path.dirname(sys.executable)
-        else:
-            # 如果是开发环境，使用当前工作目录作为根目录
-            self.root_dir = os.getcwd()
+        # 获取应用程序根目录（与配置里相对路径的基准保持一致）
+        self.root_dir = get_app_root()
 
         logger.debug(f"Settings root path: {self.root_dir}")
 
-        # 设置默认路径（如果配置中没有）
+        # 设置默认路径（如果配置中没有）。这里要写绝对路径并落盘，
+        # 之前写入的是字符串 "jdk"，被当成相对路径解析到进程当前目录。
+        app_dir = os.path.join(os.path.expanduser("~"), ".jvman")
         if not self.config.get("jdk_store_path"):
-            self.config.set("jdk_store_path", "jdk")
+            self.config.set("jdk_store_path", os.path.join(app_dir, "jdk"))
+            self.config.save()
         if not self.config.get("junction_path"):
-            self.config.set("junction_path", "current")
+            self.config.set("junction_path", os.path.join(app_dir, "current"))
+            self.config.save()
 
         # 确保必要的目录存在
         self._ensure_directories()

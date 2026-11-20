@@ -632,22 +632,28 @@ class DownloadTab(QWidget):
 
         # 更新发行商列表
         if hasattr(self, "vendor_combo"):
+            # 列表内容不随语言变化，重建时屏蔽信号：clear()/addItems() 会连续
+            # 触发 currentTextChanged，把用户已选的版本冲掉并重建一轮列表。
             current_vendor = self.vendor_combo.currentText()
-            self.vendor_combo.clear()
-            self.vendor_combo.addItems(
-                [
-                    "Oracle JDK",
-                    "OpenJDK",
-                    "Eclipse Temurin (Adoptium)",
-                    "Microsoft OpenJDK",
-                    "Amazon Corretto",
-                    "Azul Zulu",
-                ]
-            )
-            # 尝试恢复之前选择的发行商
-            index = self.vendor_combo.findText(current_vendor)
-            if index >= 0:
-                self.vendor_combo.setCurrentIndex(index)
+            self.vendor_combo.blockSignals(True)
+            try:
+                self.vendor_combo.clear()
+                self.vendor_combo.addItems(
+                    [
+                        "Oracle JDK",
+                        "OpenJDK",
+                        "Eclipse Temurin (Adoptium)",
+                        "Microsoft OpenJDK",
+                        "Amazon Corretto",
+                        "Azul Zulu",
+                    ]
+                )
+                # 尝试恢复之前选择的发行商
+                index = self.vendor_combo.findText(current_vendor)
+                if index >= 0:
+                    self.vendor_combo.setCurrentIndex(index)
+            finally:
+                self.vendor_combo.blockSignals(False)
 
         # 如果有版本信息显示，更新版本信息
         if hasattr(self, "version_combo") and self.version_combo.currentText():
@@ -1217,7 +1223,7 @@ class DownloadTab(QWidget):
             # 创建安装线程
             self.install_thread = InstallThread(file_path, self.target_dir, self.vendor)
             self.install_thread.progress.connect(self.update_install_progress)
-            self.install_thread.finished.connect(self.on_install_complete)
+            self.install_thread.install_finished.connect(self.on_install_complete)
 
             # 更新进度对话框状态
             self.progress_dialog.status_label.setText(
@@ -1258,88 +1264,76 @@ class DownloadTab(QWidget):
             for name in file_list
         )
 
-    def on_install_complete(self, success, message, install_time, import_time):
+    def _locate_installed_jdk(self):
+        """兜底：在发行商目录里找 JDK 目录
+
+        只在安装线程没能回报路径时使用（例如取消了安装或线程提前退出）。
+        """
+        install_dir = self.target_dir
+        if not install_dir or not os.path.exists(install_dir):
+            raise Exception(_("install.status.directory_not_exist"))
+
+        logger.debug(_("install.status.finding_jdk").format(dir=install_dir))
+        vendor = getattr(self, "vendor", "") or ""
+        vendor_dir_name = {
+            "Oracle JDK": "oracle",
+            "OpenJDK": "openjdk",
+            "Eclipse Temurin (Adoptium)": "temurin",
+            "Microsoft OpenJDK": "microsoft",
+            "Amazon Corretto": "corretto",
+            "Azul Zulu": "zulu",
+        }.get(vendor, vendor.lower().replace(" ", "-"))
+        vendor_dir = os.path.join(install_dir, vendor_dir_name)
+        logger.debug(f"查找JDK目录: {vendor_dir}")
+
+        if not os.path.isdir(vendor_dir):
+            raise Exception(
+                _("install.status.jdk_dir_not_exist").format(path=vendor_dir)
+            )
+
+        candidates = []
+        for item in os.listdir(vendor_dir):
+            item_path = os.path.join(vendor_dir, item)
+            if not os.path.isdir(item_path):
+                continue
+
+            is_jdk = "jdk" in item.lower() or any(
+                os.path.exists(p)
+                for p in (
+                    os.path.join(item_path, "bin", "java"),
+                    os.path.join(item_path, "bin", "java.exe"),
+                    os.path.join(item_path, "Contents", "Home", "bin", "java"),
+                )
+            )
+            if is_jdk:
+                candidates.append((item, os.path.getctime(item_path)))
+
+        if not candidates:
+            logger.error(f"目录内容: {os.listdir(vendor_dir)}")
+            return None
+
+        candidates.sort(key=lambda x: x[1], reverse=True)
+        jdk_path = os.path.join(vendor_dir, candidates[0][0])
+        if platform.system() == "Darwin" and os.path.exists(
+            os.path.join(jdk_path, "Contents", "Home")
+        ):
+            jdk_path = os.path.join(jdk_path, "Contents", "Home")
+        return jdk_path
+
+    def on_install_complete(
+        self, success, message, install_time, import_time, jdk_path=""
+    ):
         """安装完成回调"""
         try:
             if success:
-                # 获取安装目录
-                install_dir = self.config.get("install_path")
-                if not install_dir:
-                    install_dir = self.target_dir  # 如果没有配置安装路径，使用下载目录
-
-                if not install_dir or not os.path.exists(install_dir):
-                    raise Exception(_("install.status.directory_not_exist"))
-
-                logger.debug(_("install.status.finding_jdk").format(dir=install_dir))
-
-                # 获取发行商目录名
-                vendor_dir_name = {
-                    "Oracle JDK": "oracle",
-                    "OpenJDK": "openjdk",
-                    "Eclipse Temurin (Adoptium)": "temurin",
-                    "Microsoft OpenJDK": "microsoft",
-                    "Amazon Corretto": "corretto",
-                    "Azul Zulu": "zulu",
-                }.get(self.vendor, self.vendor.lower().replace(" ", "-"))
-
-                # 构建发行商目录路径
-                vendor_dir = os.path.join(install_dir, vendor_dir_name)
-                logger.debug(f"查找JDK目录: {vendor_dir}")
-
-                # 获取正确的 JDK 路径（安装目录下的具体版本目录）
-                jdk_name = None
-                jdk_candidates = []
-
-                # 遍历目录查找可能的JDK目录
-                for item in os.listdir(vendor_dir):
-                    item_path = os.path.join(vendor_dir, item)
-                    if not os.path.isdir(item_path):
-                        continue
-
-                    # 检查是否是JDK目录
-                    is_jdk = False
-                    if "jdk" in item.lower():
-                        is_jdk = True
-                    else:
-                        # 检查是否包含bin/java
-                        java_paths = [
-                            os.path.join(item_path, "bin", "java"),
-                            os.path.join(item_path, "bin", "java.exe"),
-                            os.path.join(
-                                item_path, "Contents", "Home", "bin", "java"
-                            ),  # macOS路径
-                        ]
-                        if any(os.path.exists(p) for p in java_paths):
-                            is_jdk = True
-
-                    if is_jdk:
-                        jdk_candidates.append((item, os.path.getctime(item_path)))
-
-                # 按创建时间排序，选择最新的
-                if jdk_candidates:
-                    jdk_candidates.sort(key=lambda x: x[1], reverse=True)
-                    jdk_name = jdk_candidates[0][0]
-                    logger.debug(f"找到JDK目录: {jdk_name}")
-
-                if not jdk_name:
-                    # 记录目录内容以便调试
-                    logger.error(f"目录内容: {os.listdir(vendor_dir)}")
+                # 安装线程直接回报解压出来的 JDK 目录。以前这里按 ctime 从
+                # 发行商目录里挑「最新」的子目录，先装 21 再装 17 时 21 的
+                # 目录时间戳可能更新，结果把 21 登记成了 17。
+                if not jdk_path or not os.path.exists(jdk_path):
+                    jdk_path = self._locate_installed_jdk()
+                if not jdk_path:
                     raise Exception(_("install.status.jdk_not_found"))
-
-                jdk_path = os.path.join(vendor_dir, jdk_name)
                 logger.debug(_("install.status.found_jdk").format(path=jdk_path))
-
-                # 对于macOS，检查并调整路径
-                if platform.system() == "Darwin" and os.path.exists(
-                    os.path.join(jdk_path, "Contents", "Home")
-                ):
-                    jdk_path = os.path.join(jdk_path, "Contents", "Home")
-                    logger.debug(f"macOS JDK路径调整为: {jdk_path}")
-
-                if not os.path.exists(jdk_path):
-                    raise Exception(
-                        _("install.status.jdk_dir_not_exist").format(path=jdk_path)
-                    )
 
                 # 获取发行商信息
                 vendor = self.vendor_combo.currentText()
@@ -1595,7 +1589,7 @@ class DownloadTab(QWidget):
 
         self.vendor = self.vendor_combo.currentText()
         self.version = self.version_combo.currentData()
-        self.target_dir = self.config.get("jdk_store_path")
+        self.target_dir = self.config.get_jdk_store_path()
 
         # 确保目标目录存在
         os.makedirs(self.target_dir, exist_ok=True)
@@ -1962,7 +1956,8 @@ class InstallThread(QThread):
     """安装线程"""
 
     progress = pyqtSignal(int, int)  # 当前文件数，总文件数
-    finished = pyqtSignal(bool, str, str, str)  # 成功标志，消息，安装时间，导入时间
+    # 同样不要用 finished：会覆盖 QThread 自带的退出信号
+    install_finished = pyqtSignal(bool, str, str, str, str)  # 成功标志，消息，安装时间，导入时间，JDK 路径
 
     def __init__(self, file_path, target_dir, vendor):
         super().__init__()
@@ -1970,6 +1965,14 @@ class InstallThread(QThread):
         self.target_dir = target_dir
         self.vendor = vendor
         self.is_cancelled = False
+        self.jdk_path = ""  # 解压出来的 JDK 目录，供界面登记使用
+
+    @staticmethod
+    def _is_safe_member(name, target_dir):
+        """压缩包条目必须落在目标目录内，防止 ../ 路径穿越"""
+        target = os.path.abspath(target_dir)
+        path = os.path.abspath(os.path.join(target, name))
+        return path == target or path.startswith(target + os.sep)
 
     def run(self):
         try:
@@ -2002,6 +2005,8 @@ class InstallThread(QThread):
                 # 处理ZIP文件
                 with zipfile.ZipFile(self.file_path, "r") as zf:
                     file_list = zf.namelist()
+                    if not file_list:
+                        raise Exception(_("install.error.empty_zip"))
                     total_files = len(file_list)
 
                     # 获取根目录名称
@@ -2011,6 +2016,10 @@ class InstallThread(QThread):
                     for index, member in enumerate(file_list, 1):
                         if self.is_cancelled:
                             return
+
+                        if not self._is_safe_member(member, vendor_dir):
+                            logger.warning(f"跳过可疑压缩条目: {member}")
+                            continue
 
                         # 解压到发行商目录下
                         zf.extract(member, vendor_dir)
@@ -2022,6 +2031,8 @@ class InstallThread(QThread):
 
                 with tarfile.open(self.file_path, "r:gz") as tf:
                     file_list = tf.getmembers()
+                    if not file_list:
+                        raise Exception(_("install.error.empty_zip"))
                     total_files = len(file_list)
 
                     # 获取根目录名称
@@ -2032,11 +2043,27 @@ class InstallThread(QThread):
                         if self.is_cancelled:
                             return
 
-                        # 解压到发行商目录下
-                        tf.extract(member, vendor_dir)
+                        if not self._is_safe_member(member.name, vendor_dir):
+                            logger.warning(f"跳过可疑压缩条目: {member.name}")
+                            continue
+
+                        # 解压到发行商目录下；filter="data" 会拒绝绝对路径、
+                        # 越界链接和设备文件（Python 3.11.4+）
+                        try:
+                            tf.extract(member, vendor_dir, filter="data")
+                        except TypeError:
+                            tf.extract(member, vendor_dir)
                         self.progress.emit(index, total_files)
             else:
                 raise Exception(_("install.error.unsupported_format"))
+
+            # 记录解压出来的 JDK 目录，交给界面登记，避免再按时间戳猜
+            jdk_path = os.path.join(vendor_dir, root_dir)
+            if platform.system() == "Darwin" and os.path.exists(
+                os.path.join(jdk_path, "Contents", "Home")
+            ):
+                jdk_path = os.path.join(jdk_path, "Contents", "Home")
+            self.jdk_path = jdk_path if os.path.isdir(jdk_path) else ""
 
             # 计算安装时间
             install_time = start_time.msecsTo(QDateTime.currentDateTime()) / 1000.0
@@ -2052,13 +2079,17 @@ class InstallThread(QThread):
             except Exception as e:
                 logger.error(f"删除安装包失败: {str(e)}")
 
-            self.finished.emit(
-                True, _("install.status.success"), install_time_str, import_time
+            self.install_finished.emit(
+                True,
+                _("install.status.success"),
+                install_time_str,
+                import_time,
+                self.jdk_path,
             )
 
         except Exception as e:
             logger.error(f"安装失败: {str(e)}")
-            self.finished.emit(False, str(e), "", "")
+            self.install_finished.emit(False, str(e), "", "", "")
 
     def cancel(self):
         self.is_cancelled = True
