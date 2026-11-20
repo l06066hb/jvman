@@ -1921,8 +1921,13 @@ class DownloadThread(QThread):
     def run(self):
         """执行下载任务"""
         try:
-            # 获取下载链接
-            download_url = self.downloader._get_download_url(self.vendor, self.version)
+            # 获取下载链接（解析过程会串行发几个请求，把取消判断透传进去，
+            # 否则用户点「取消」要等解析跑完才有反应）
+            download_url = self.downloader._get_download_url(
+                self.vendor, self.version, cancel_check=lambda: self.is_cancelled
+            )
+            if self.is_cancelled:
+                return  # finally 会发 cleanup_complete
             if not download_url:
                 self.download_finished.emit(False, _("download.error.no_url"))
                 return
@@ -1949,6 +1954,10 @@ class DownloadThread(QThread):
                 self.download_finished.emit(
                     False, _("download.error.request_failed_status").format(status=status)
                 )
+                return
+
+            # 建连期间用户可能已经点了取消
+            if self.is_cancelled:
                 return
 
             # 获取文件大小
