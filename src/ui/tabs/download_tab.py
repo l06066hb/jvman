@@ -568,6 +568,16 @@ class ProgressDialog(QDialog):
         else:
             event.ignore()  # 如果还在进行中，阻止关闭
 
+    def hideEvent(self, event):
+        """隐藏时停止渐变定时器
+
+        reject() 只隐藏窗口，不会触发 closeEvent。下载取消后如果不停表，
+        隐藏的进度条会被 50ms 的定时器持续刷样式，既耗 CPU 又会让对话框
+        对象永远留着。
+        """
+        self.animation_timer.stop()
+        super().hideEvent(event)
+
     def _update_button_size(self):
         """更新按钮大小"""
         if hasattr(self, "manual_download_button"):
@@ -963,6 +973,19 @@ class DownloadTab(QWidget):
         self.progress_dialog.manual_download_button.hide()
         self.progress_dialog.show()
 
+    def _close_progress_dialog(self):
+        """关闭并销毁进度对话框
+
+        只 reject() 会留下一个隐藏的对话框对象，它的 50ms 动画定时器
+        仍在跑；反复取消几次就会堆起一串看不见的定时器。
+        """
+        if not self.progress_dialog:
+            return
+        dialog = self.progress_dialog
+        self.progress_dialog = None
+        dialog.reject()
+        dialog.deleteLater()
+
     def cancel_operation(self):
         """取消当前操作"""
         try:
@@ -994,9 +1017,7 @@ class DownloadTab(QWidget):
 
             # 如果没有活动的线程，直接关闭对话框
             self.is_downloading = False
-            if self.progress_dialog:
-                self.progress_dialog.reject()
-                self.progress_dialog = None
+            self._close_progress_dialog()
 
         except Exception as e:
             logger.error(_("log.error.cancel_failed").format(error=str(e)))
@@ -1021,9 +1042,7 @@ class DownloadTab(QWidget):
                 return
 
             self.is_downloading = False
-            if self.progress_dialog:
-                self.progress_dialog.reject()
-                self.progress_dialog = None
+            self._close_progress_dialog()
         except Exception as e:
             logger.error(f"处理清理完成事件失败: {str(e)}")
 
@@ -1042,9 +1061,7 @@ class DownloadTab(QWidget):
             # 兜底把进度对话框收掉
             if self.is_downloading:
                 self.is_downloading = False
-                if self.progress_dialog:
-                    self.progress_dialog.reject()
-                    self.progress_dialog = None
+                self._close_progress_dialog()
 
         if thread:
             thread.deleteLater()
@@ -1132,8 +1149,7 @@ class DownloadTab(QWidget):
                         # 用户取消安装，但保留下载的文件。
                         # 用 reject() 而不是 close()：closeEvent 在「完成」
                         # 按钮还没显示时会拒绝关闭，对话框会卡在屏幕上。
-                        self.progress_dialog.reject()
-                        self.progress_dialog = None
+                        self._close_progress_dialog()
                         QMessageBox.information(
                             self,
                             _("download.complete.title"),
@@ -1644,9 +1660,7 @@ class DownloadTab(QWidget):
             self.download_thread = None
 
         # 重置进度对话框
-        if self.progress_dialog:
-            self.progress_dialog.deleteLater()
-            self.progress_dialog = None
+        self._close_progress_dialog()
 
         self.vendor = self.vendor_combo.currentText()
         self.version = self.version_combo.currentData()
@@ -1977,6 +1991,9 @@ class DownloadThread(QThread):
                 )
                 self.download_finished.emit(False, _("download.error.incomplete"))
 
+        except requests.exceptions.ChunkedEncodingError:
+            logger.error("下载传输中断（响应被提前关闭）")
+            self.download_finished.emit(False, _("download.error.incomplete"))
         except Exception as e:
             logger.error(f"下载失败: {str(e)}")
             self.download_finished.emit(False, _("download.error.failed").format(error=str(e)))

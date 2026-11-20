@@ -1,5 +1,6 @@
 import os
 import platform
+import time
 from loguru import logger
 from PyQt6.QtWidgets import (
     QMainWindow,
@@ -260,8 +261,52 @@ class MainWindow(QMainWindow):
         self.config.set("theme", theme)
         self.config.save()
 
+    def _stop_worker_threads(self, budget_ms=1500):
+        """退出前让后台线程收尾
+
+        下载/安装在 QThread 里跑，直接 quit() 会让 QThread 对象在运行中被
+        销毁，Qt 会打印 “QThread: Destroyed while thread is still running”
+        并可能直接 abort（尤其是正在下载几十兆更新包时退出）。这里只给一个
+        很短的等待预算，等不到就放行，不能为了收尾把退出卡住。
+        """
+        deadline = time.monotonic() + budget_ms / 1000.0
+
+        def settle(thread, cancel=None):
+            if thread is None or not thread.isRunning():
+                return
+            try:
+                if cancel is not None:
+                    cancel()
+            except Exception as e:
+                logger.warning(f"退出前取消线程失败: {str(e)}")
+            remain = int((deadline - time.monotonic()) * 1000)
+            if remain > 0:
+                thread.wait(remain)
+
+        try:
+            manager = getattr(self, "update_manager", None)
+            if manager is not None:
+                settle(
+                    getattr(manager, "_download_thread", None),
+                    manager.cancel_download,
+                )
+                settle(getattr(manager, "_check_thread", None))
+        except Exception as e:
+            logger.warning(f"退出前停止更新线程失败: {str(e)}")
+
+        try:
+            tab = getattr(self, "download_tab", None)
+            if tab is not None:
+                for attr in ("download_thread", "install_thread"):
+                    thread = getattr(tab, attr, None)
+                    settle(thread, getattr(thread, "cancel", None))
+        except Exception as e:
+            logger.warning(f"退出前停止下载线程失败: {str(e)}")
+
     def quit_application(self):
         """完全退出应用程序"""
+        # 先让后台线程收尾，再保存配置
+        self._stop_worker_threads()
         # 保存配置
         self.config.save()
         # 移除托盘图标
