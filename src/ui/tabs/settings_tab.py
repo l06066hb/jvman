@@ -2136,7 +2136,8 @@ class SettingsTab(QWidget):
         写注册表可能因权限或安全软件失败，失败时把勾选状态还原，
         否则界面显示已启用、实际重启并不会启动。
         """
-        enabled = state == Qt.CheckState.Checked
+        # stateChanged 在 PyQt6 里传的是 int，直接和枚举比较恒为 False
+        enabled = state == Qt.CheckState.Checked.value
         if self.config.set_auto_start(enabled):
             return
 
@@ -2153,7 +2154,9 @@ class SettingsTab(QWidget):
         """处理自动更新设置变更"""
         try:
             # 立即更新内存中的配置
-            self.config.set("update.auto_check", state == Qt.CheckState.Checked)
+            self.config.set(
+                "update.auto_check", state == Qt.CheckState.Checked.value
+            )
             # 启动延迟保存计时器
             self.save_timer.start(300)  # 300ms 后保存
         except Exception as e:
