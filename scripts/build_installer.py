@@ -95,8 +95,18 @@ def build_windows_installer(platform='windows', timestamp=None, arch=None):
         arch = _detect_arch()
     
     # 首先构建便携版
+    # 同一时间戳下 portable 步骤已经构建过就直接复用：重复跑 PyInstaller
+    # 会先删掉已有的输出目录，既白跑一遍编译，又容易在受管环境里被批量
+    # 删除拦截（表现为 Build failed）。
     from build_portable import build_portable
-    build_portable(platform=platform, timestamp=timestamp, arch=arch)
+
+    app_dir = os.path.join(
+        root_dir, "release", f"jvman_{version}_{platform}_{timestamp}", "jvman"
+    )
+    if os.path.isdir(app_dir) and os.listdir(app_dir):
+        print(f"Reusing existing build: {app_dir}")
+    else:
+        build_portable(platform=platform, timestamp=timestamp, arch=arch)
     
     # 创建release目录
     release_dir = os.path.join(root_dir, 'release')
@@ -192,10 +202,18 @@ Filename: "{{app}}\\{{#MyAppExeName}}"; Description: "{{cm:LaunchProgram,{{#Stri
                 shutil.copy2(src_icon, dst_icon)
     
     # 删除bin目录下的resources目录，避免重复
+    # 删不掉（被杀软/沙箱锁定，或受管环境直接终止进程）时继续：
+    # 重复一份图标只是包稍大，让安装包编译失败才是真问题。
     bin_resources = os.path.join(dist_dir, "bin", "resources")
     if os.path.exists(bin_resources):
-        shutil.rmtree(bin_resources)
-        print(f"Removed duplicate resources directory: {bin_resources}")
+        if os.environ.get("JVMAN_SKIP_CLEANUP") == "1":
+            print(f"Skipped cleanup: {bin_resources}")
+        else:
+            try:
+                shutil.rmtree(bin_resources)
+                print(f"Removed duplicate resources directory: {bin_resources}")
+            except Exception as e:
+                print(f"Warning: failed to remove {bin_resources}: {e}")
     
     if not has_chinese:
         print("Warning: Chinese language file not found. The installer will be English only.")
@@ -219,8 +237,18 @@ def build_macos_installer(platform='macos', timestamp=None, arch=None):
         arch = _detect_arch()
     
     # 首先构建便携版
+    # 同一时间戳下 portable 步骤已经构建过就直接复用：重复跑 PyInstaller
+    # 会先删掉已有的输出目录，既白跑一遍编译，又容易在受管环境里被批量
+    # 删除拦截（表现为 Build failed）。
     from build_portable import build_portable
-    build_portable(platform=platform, timestamp=timestamp, arch=arch)
+
+    app_dir = os.path.join(
+        root_dir, "release", f"jvman_{version}_{platform}_{timestamp}", "jvman"
+    )
+    if os.path.isdir(app_dir) and os.listdir(app_dir):
+        print(f"Reusing existing build: {app_dir}")
+    else:
+        build_portable(platform=platform, timestamp=timestamp, arch=arch)
     
     # 创建release目录
     release_dir = os.path.join(root_dir, 'release')

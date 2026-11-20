@@ -15,6 +15,28 @@ def get_project_root():
     """获取项目根目录"""
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+
+def safe_rmtree(path, label=""):
+    """删除目录，失败只警告
+
+    打包的目的是产出安装包，清理临时文件失败（被杀软、沙箱或权限锁定）
+    不该让整个流程中断——此时产物往往已经在磁盘上了。
+
+    某些受管环境会在批量删除时直接终止进程（连异常都来不及抛），这种
+    情况用 JVMAN_SKIP_CLEANUP=1 跳过全部清理，残留目录另行处理。
+    """
+    if not path or not os.path.exists(path):
+        return False
+    if os.environ.get("JVMAN_SKIP_CLEANUP") == "1":
+        print(f"Skipped cleanup: {label or path}")
+        return False
+    try:
+        shutil.rmtree(path)
+        return True
+    except Exception as e:
+        print(f"Warning: failed to remove {label or path}: {e}")
+        return False
+
 def get_version():
     """从应用程序配置文件获取版本号"""
     # 首先尝试从项目根目录的 app.json 获取
@@ -575,7 +597,7 @@ init_user_dirs()
         
         # 清理可能存在的旧目录
         if os.path.exists(temp_dir):
-            shutil.rmtree(temp_dir)
+            safe_rmtree(temp_dir, "old temp dir")
         os.makedirs(final_dir)
         
         # 复制所有文件到临时目录
@@ -590,8 +612,10 @@ init_user_dirs()
         # 删除 bin 目录下的 resources 文件夹
         bin_resources = os.path.join(final_dir, 'bin', 'resources')
         if os.path.exists(bin_resources):
-            shutil.rmtree(bin_resources)
-            print(f"Removed resources folder from bin directory")
+            if safe_rmtree(bin_resources, "bin/resources"):
+                print(f"Removed resources folder from bin directory")
+            else:
+                print("Kept bin/resources (removal blocked); icons are also at the root")
                 
         # 只复制 resources/icons 到根目录
         icons_src = os.path.join(root_dir, "resources", "icons")
@@ -600,7 +624,7 @@ init_user_dirs()
         
         if os.path.exists(icons_src):
             if os.path.exists(resources_dst):
-                shutil.rmtree(resources_dst)
+                safe_rmtree(resources_dst, "packaged resources")
             os.makedirs(resources_dst)
             shutil.copytree(icons_src, icons_dst)
             print(f"Copied icons folder to: {icons_dst}")
@@ -616,12 +640,12 @@ init_user_dirs()
         shutil.make_archive(os.path.join(output_dir, zip_name), 'zip', temp_dir)
         
         # 清理临时目录
-        shutil.rmtree(temp_dir)
+        safe_rmtree(temp_dir, "temp dir")
     
     # 清理构建文件
     build_dir = os.path.join(root_dir, 'build')
     if os.path.exists(build_dir):
-        shutil.rmtree(build_dir)
+        safe_rmtree(build_dir, "build dir")
     
     print("\nBuild completed successfully!")
     print(f"Output directory: {output_dir}")
