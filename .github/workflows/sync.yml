@@ -140,10 +140,25 @@ jobs:
           fi
 
           # 4) 依次 multipart 上传每个资产
+          #    Gitee 单附件上限 100MB，超限的包传不上去。与其让它失败、再留一份
+          #    指向不存在文件的 release.json，不如按实际传成功的文件重建清单：
+          #    客户端发现清单里没有当前形式的包，会自动回退到另一种安装形式
+          #    （如 Linux 便携版回退到 deb），而不是去下一个必然 404 的地址。
+          MAX_BYTES=$((100 * 1024 * 1024))
+          : > uploaded.txt
           ERR=0
           for f in release_assets/*; do
             [ -f "$f" ] || continue
             BASENAME=$(basename "$f")
+            # release.json 留到最后按实际结果重建，不在这里原样上传
+            [ "${BASENAME}" = "release.json" ] && continue
+
+            SIZE=$(stat -c%s "$f")
+            if [ "${SIZE}" -gt "${MAX_BYTES}" ]; then
+              echo "  SKIP: ${BASENAME} ($((SIZE / 1024 / 1024))MB, over Gitee 100MB limit)"
+              continue
+            fi
+
             echo "Uploading ${BASENAME}..."
             RESPONSE=$(curl -sS -X POST \
               -F "access_token=${GITEE_TOKEN}" \
@@ -151,11 +166,41 @@ jobs:
               "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files")
             if echo "${RESPONSE}" | jq -e '.id' >/dev/null 2>&1; then
               echo "  OK: ${BASENAME}"
+              echo "${BASENAME}" >> uploaded.txt
             else
               echo "  FAIL: ${BASENAME} -> ${RESPONSE}"
               ERR=$((ERR + 1))
             fi
           done
+
+          # 5) 按实际上传成功的文件重建 release.json 并替换旧附件
+          KEEP=$(jq -R -s 'split("\n") | map(select(length > 0))' uploaded.txt)
+          jq --argjson keep "${KEEP}" \
+            '.files |= map(select(.name as $n | $keep | index($n)))' \
+            release_assets/release.json > release_assets/release.gitee.json
+          echo "Gitee release.json 将只包含："
+          jq -r '.files[].name' release_assets/release.gitee.json
+
+          OLD_ATTACH=$(curl -sS \
+            "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files?access_token=${GITEE_TOKEN}" \
+            | jq -r '.[]? | select(.name == "release.json") | .id' | head -1)
+          if [ -n "${OLD_ATTACH}" ]; then
+            echo "Removing old release.json attachment ${OLD_ATTACH}..."
+            curl -sS -X DELETE \
+              "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files/${OLD_ATTACH}?access_token=${GITEE_TOKEN}" \
+              >/dev/null
+          fi
+
+          RESPONSE=$(curl -sS -X POST \
+            -F "access_token=${GITEE_TOKEN}" \
+            -F "file=@release_assets/release.gitee.json;filename=release.json" \
+            "https://gitee.com/api/v5/repos/${GITEE_OWNER}/${GITEE_REPO}/releases/${RELEASE_ID}/attach_files")
+          if echo "${RESPONSE}" | jq -e '.id' >/dev/null 2>&1; then
+            echo "  OK: release.json (filtered)"
+          else
+            echo "  FAIL: release.json -> ${RESPONSE}"
+            ERR=$((ERR + 1))
+          fi
 
           if [ "${ERR}" -gt 0 ]; then
             echo "Warning: ${ERR} asset(s) failed to upload to Gitee."
