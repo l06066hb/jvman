@@ -27,13 +27,15 @@ jobs:
           - os: ubuntu-24.04-arm
             platform: linux
             arch: arm64
-          # macOS Intel (x86_64) - 在 Apple Silicon runner 上经 Rosetta 2 跨架构构建
-          # 避开即将退役 / 排队拥堵的 macos-13 公共池
-          - os: macos-14
+          # macOS 两个架构都在 Apple Silicon runner 上构建，
+          # x64 经 Rosetta 2 跨架构产出，避开已退役的 Intel 公共池。
+          # 用 macos-latest 而不是钉死某个版本：macos-14 已被 GitHub 下线，
+          # 钉版本会在退役时静默变成 cancelled。
+          - os: macos-latest
             platform: macos
             arch: x64
             rosetta: true
-          - os: macos-14
+          - os: macos-latest
             platform: macos
             arch: arm64
 

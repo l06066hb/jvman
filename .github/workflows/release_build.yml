@@ -36,14 +36,14 @@ jobs:
             platform: linux
             arch: arm64
           # macOS Intel (x86_64)
-          # 在 Apple Silicon runner (macos-14) 上经 Rosetta 2 跨架构构建,
-          # 规避 macos-13 公共 Intel 池排队拥堵 / 即将退役的问题
-          - os: macos-14
+          # 在 Apple Silicon runner 上经 Rosetta 2 跨架构构建,
+          # 规避已退役的 Intel 公共池
+          - os: macos-latest
             platform: macos
             arch: x64
             rosetta: true
           # macOS Apple Silicon (M 系列) - 原生构建
-          - os: macos-14
+          - os: macos-latest
             platform: macos
             arch: arm64
 
