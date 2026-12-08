@@ -74,8 +74,9 @@ jobs:
       - name: Sync Release Assets to Gitee (via v5 REST API)
         # 触发条件：release: published/edited 或手动 workflow_dispatch
         if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
-        # 资产上传失败不能阻断后续的 Sync Tags 步骤
-        continue-on-error: true
+        # 这里不再吞异常：令牌过期之类的硬失败曾经被 continue-on-error 掩盖，
+        # v1.0.13 因此一直没同步到 Gitee 却显示为成功。后续的 Sync Tags 步骤
+        # 改用 always() 保证照常执行，两者互不阻断。
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITEE_TOKEN: ${{ secrets.GITEE_ACCESS_TOKEN }}
@@ -209,7 +210,8 @@ jobs:
 
       - name: Sync Tags to Gitee
         # workflow_dispatch 下已由上游推过标签，不需要重复操作
-        if: github.event_name != 'workflow_dispatch'
+        # always()：资产同步失败时这一步仍然要跑
+        if: always() && github.event_name != 'workflow_dispatch'
         run: |
           # checkout 在 tag 事件下留下的是指向提交的轻量标签，而远端是注释标签，
           # 两者对象不同，不带 --force 的 fetch 会以 "would clobber existing tag" 退出 1。
