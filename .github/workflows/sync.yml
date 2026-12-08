@@ -166,5 +166,7 @@ jobs:
         # workflow_dispatch 下已由上游推过标签，不需要重复操作
         if: github.event_name != 'workflow_dispatch'
         run: |
-          git fetch --tags origin
+          # checkout 在 tag 事件下留下的是指向提交的轻量标签，而远端是注释标签，
+          # 两者对象不同，不带 --force 的 fetch 会以 "would clobber existing tag" 退出 1。
+          git fetch --tags --force origin
           git push --tags git@gitee.com:l06066hb/jvman.git || true
