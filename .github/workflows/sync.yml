@@ -21,6 +21,13 @@ on:
         required: true
         default: ''
 
+# 推分支和推标签会各自触发一次同步，两次 mirror 并发时后到的一个会因为
+# 远端引用已变而报 "incorrect old value provided"。串行化后第二个会等
+# 第一个结束，拿到最新状态再推。
+concurrency:
+  group: sync-to-gitee
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
